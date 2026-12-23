@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requestSuggestions, validPrompt } from '../src/suggest.ts';
-import { paintLine } from '../src/maskEdit.ts';
+import { editMaskSegment, materializeMask } from '../src/editableMask.ts';
 import { encodeSession, loadSession } from '../src/session.ts';
 import { newEditor } from '../src/polygon.ts';
 
@@ -57,10 +57,11 @@ test('suggest rejects invalid prompts and mismatched results and propagates stat
 test('brush covers continuous pixels and counts only changes', () => {
   const mask = { width: 5, height: 3, pixels: new Uint8Array(15), pixelCount: 0 };
   const start = { x: 0, y: 0 }, end = { x: 4, y: 2 };
-  assert.equal(paintLine(mask, start, end, 1), 5);
-  assert.deepEqual([...mask.pixels], [1,0,0,0,0, 0,1,1,0,0, 0,0,0,1,1]);
-  assert.equal(paintLine(mask, start, end, 1), 0);
-  assert.equal(paintLine(mask, start, end, 0), -5);
+  const painted = editMaskSegment(mask, start, end, 1);
+  assert.equal(painted.pixelCount, 5);
+  assert.deepEqual([...materializeMask(painted)], [1,0,0,0,0, 0,1,1,0,0, 0,0,0,1,1]);
+  assert.equal(editMaskSegment(painted, start, end, 1), painted);
+  assert.equal(editMaskSegment(painted, start, end, 0).pixelCount, 0);
 });
 
 test('mixed sessions restore versioned independent masks and polygon measurements', async () => {
@@ -100,15 +101,15 @@ test('session preflight allows nine full-size masks and rejects the tenth', asyn
   assert.equal(canAcceptMask(image, full), false);
 });
 
-test('brush clips crossed segments and ignores motion parallel to an edge outside', async () => {
-  const { paintSegment } = await import('../src/maskEdit.ts');
+test('brush clips crossed segments and ignores motion parallel to an edge outside', () => {
   const mask = { width: 5, height: 3, pixels: new Uint8Array(15), pixelCount: 0 };
-  assert.equal(paintSegment(mask, { x: 1, y: -0.2 }, { x: 4, y: -0.1 }, 1), 0);
-  assert.equal(paintSegment(mask, { x: 1, y: 3 }, { x: 4, y: 3 }, 1), 0);
-  assert.equal(paintSegment(mask, { x: 1.5, y: 1.5 }, { x: 1.5, y: -1 }, 1), 2);
-  assert.equal(paintSegment(mask, { x: 3.5, y: -1 }, { x: 3.5, y: 1.5 }, 1), 2);
-  assert.equal(paintSegment(mask, { x: -2, y: 2.5 }, { x: 7, y: 2.5 }, 1), 5);
-  assert.deepEqual([...mask.pixels], [0,1,0,1,0, 0,1,0,1,0, 1,1,1,1,1]);
+  assert.equal(editMaskSegment(mask, { x: 1, y: -0.2 }, { x: 4, y: -0.1 }, 1), mask);
+  assert.equal(editMaskSegment(mask, { x: 1, y: 3 }, { x: 4, y: 3 }, 1), mask);
+  const out = editMaskSegment(mask, { x: 1.5, y: 1.5 }, { x: 1.5, y: -1 }, 1);
+  const back = editMaskSegment(out, { x: 3.5, y: -1 }, { x: 3.5, y: 1.5 }, 1);
+  const across = editMaskSegment(back, { x: -2, y: 2.5 }, { x: 7, y: 2.5 }, 1);
+  assert.equal(across.pixelCount, 9);
+  assert.deepEqual([...materializeMask(across)], [0,1,0,1,0, 0,1,0,1,0, 1,1,1,1,1]);
 });
 
 test('full-size brush snapshots are bounded and the latest undo and redo preserve bits', async () => {
@@ -174,4 +175,46 @@ test('mixed geometry checks annotation count, polygon work and last-mask deletio
   const json = await encodeSession(source, polygonOnly);
   assert.equal(JSON.parse(json).version, 1);
   assert.equal((await loadSession(new Blob([json]), source)).polygons.length, 2);
+});
+
+test('editable masks copy touched tiles and preserve exact independent snapshots', async () => {
+  const { changedMaskTiles } = await import('../src/editableMask.ts');
+  const source = { width: 4000, height: 4000, pixels: new Uint8Array(16_000_000), pixelCount: 0 };
+  const first = editMaskSegment(source, { x: 30, y: 31 }, { x: 33, y: 31 }, 1);
+  assert.equal(first.pixels, source.pixels);
+  assert.equal(first.pixelCount, 4);
+  assert.deepEqual([...changedMaskTiles(source, first)], [0, 1]);
+  const second = editMaskSegment(first, { x: 31, y: 31 }, { x: 31, y: 31 }, 0);
+  assert.deepEqual([...changedMaskTiles(first, second)], [0]);
+  assert.equal(materializeMask(first)[31 * 4000 + 31], 1);
+  const pixels = materializeMask(second);
+  assert.equal(pixels[31 * 4000 + 31], 0);
+  assert.equal(pixels.reduce((sum, value) => sum + value), 3);
+  assert.equal(editMaskSegment(second, { x: 31, y: 31 }, { x: 31, y: 31 }, 0), second);
+});
+
+test('canvas raster cache reuses scratch space and uploads the clipped edge tile', async () => {
+  const { MaskRaster } = await import('../src/maskRaster.ts');
+  const allocations = [], uploads = [];
+  const raster = new MaskRaster({
+    createImageData(width, height) {
+      allocations.push([width, height]);
+      return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    },
+    putImageData(frame, ...region) { uploads.push({ region, pixel: [...frame.data.slice(0, 4)] }); },
+  }, 33, 33);
+  const base = { width: 33, height: 33, pixels: new Uint8Array(1089).fill(1), pixelCount: 1089 };
+  const start = { x: 32, y: 32 };
+  const edited = editMaskSegment(base, start, start, 0);
+  const front = [1, 2, 3, 155], back = [4, 5, 6, 110];
+  const render = mask => raster.render([{ mask, color: front }, { mask: base, color: back }]);
+  render(base);
+  render(edited);
+  render(edited); // Commit reuses the stroke version already shown.
+  render(base); // Undo or cancel.
+  assert.deepEqual(allocations, [[32, 32], [33, 33]]);
+  assert.deepEqual(uploads.slice(1), [
+    { region: [32, 32, 0, 0, 1, 1], pixel: back },
+    { region: [32, 32, 0, 0, 1, 1], pixel: front },
+  ]);
 });

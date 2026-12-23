@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { paintSegment } from './maskEdit';
+import { editMaskSegment, type EditableMask } from './editableMask';
 import type { BinaryMask } from './maskWire';
 import { editPolygons, type EditorState, type MaskAnnotation, type Point } from './polygon';
 import { PreviewError, type Preview } from './preview';
@@ -7,7 +7,7 @@ import { canAcceptMask } from './session';
 import { MAX_POINTS, requestSuggestions, type Box, type Model, type PromptPoint } from './suggest';
 
 export type MaskTool = 'positive' | 'negative' | 'box' | 'addPixel' | 'removePixel';
-type Brush = { target: MaskAnnotation; mask: BinaryMask; value: 0 | 1 };
+type Brush = { target: MaskAnnotation; mask: EditableMask; value: 0 | 1 };
 type Gesture = { pointer: number; start: Point; last: Point; tool: MaskTool; brush?: Brush };
 type Feedback = 'sending' | 'unavailable' | 'busy' | 'invalid' | 'failed' | 'pointLimit';
 
@@ -160,12 +160,14 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
 
   function newBrush(mode: MaskTool): Brush | undefined {
     if (!selected || (mode !== 'addPixel' && mode !== 'removePixel')) return;
-    return { target: selected, mask: { ...selected.mask, pixels: selected.mask.pixels.slice() },
+    return { target: selected, mask: selected.mask,
       value: mode === 'addPixel' ? 1 : 0 };
   }
 
   function paint(brush: Brush, start: Point, end: Point) {
-    brush.mask.pixelCount += paintSegment(brush.mask, start, end, brush.value);
+    const previous = brush.mask;
+    brush.mask = editMaskSegment(previous, start, end, brush.value);
+    return previous !== brush.mask;
   }
 
   function commitBrush(brush: Brush) {
@@ -200,8 +202,7 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
     if (drawing?.pointer !== pointer) return false;
     if (drawing.last.x === position.x && drawing.last.y === position.y) return true;
     setCursor(point);
-    if (drawing.brush) {
-      paint(drawing.brush, drawing.last, position);
+    if (drawing.brush && paint(drawing.brush, drawing.last, position)) {
       setStroke({ ...drawing.brush });
     }
     if (drawing.tool === 'box') setRubberBand(boxFrom(drawing.start, point));

@@ -1,3 +1,4 @@
+import { materializeMask } from './editableMask';
 import { rasterizePolygon, type Annotation } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 
@@ -16,8 +17,9 @@ export async function polygonMask(polygon: Annotation, width: number, height: nu
       const { mask } = polygon;
       if (mask.width !== width || mask.height !== height) throw new Error('Invalid mask dimensions');
       const image = context.createImageData(width, height);
-      for (let i = 0; i < mask.pixels.length; i++) {
-        const shade = mask.pixels[i] * 255;
+      const pixels = materializeMask(mask);
+      for (let i = 0; i < pixels.length; i++) {
+        const shade = pixels[i] * 255;
         const offset = i * 4;
         image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = shade;
         image.data[offset + 3] = 255;

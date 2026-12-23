@@ -2,17 +2,14 @@ import type { BinaryMask } from './maskWire.ts';
 import type { Point } from './polygon.ts';
 
 // Bresenham traversal between consecutive source pixels avoids gaps in fast strokes.
-export function paintLine(mask: BinaryMask, start: Point, end: Point, value: 0 | 1) {
+function visitLine(start: Point, end: Point, visit: (x: number, y: number) => void) {
   let { x, y } = start;
   const dx = Math.abs(end.x - x), dy = -Math.abs(end.y - y);
   const sx = Math.sign(end.x - x), sy = Math.sign(end.y - y);
   let error = dx + dy;
-  let change = 0;
   while (true) {
-    const index = y * mask.width + x;
-    change += value - mask.pixels[index];
-    mask.pixels[index] = value;
-    if (x === end.x && y === end.y) return change;
+    visit(x, y);
+    if (x === end.x && y === end.y) return;
     const twice = 2 * error;
     if (twice >= dy) { error += dy; x += sx; }
     if (twice <= dx) { error += dx; y += sy; }
@@ -21,7 +18,8 @@ export function paintLine(mask: BinaryMask, start: Point, end: Point, value: 0 |
 
 // Intersect the continuous segment with the image before converting the
 // endpoints to raster indices. A line parallel to an outside edge stays outside.
-export function paintSegment(mask: BinaryMask, start: Point, end: Point, value: 0 | 1) {
+export function visitSegment({ width, height }: Pick<BinaryMask, 'width' | 'height'>,
+  start: Point, end: Point, visit: (x: number, y: number) => void) {
   const dx = end.x - start.x, dy = end.y - start.y;
   let enter = 0, exit = 1;
   function clip(origin: number, delta: number, length: number) {
@@ -32,12 +30,12 @@ export function paintSegment(mask: BinaryMask, start: Point, end: Point, value: 
     exit = Math.min(exit, Math.max(first, last));
     return enter < exit;
   }
-  if (!clip(start.x, dx, mask.width) || !clip(start.y, dy, mask.height)) return 0;
+  if (!clip(start.x, dx, width) || !clip(start.y, dy, height)) return;
   function pixel(t: number) {
     return {
-      x: Math.max(0, Math.min(mask.width - 1, Math.floor(start.x + t * dx))),
-      y: Math.max(0, Math.min(mask.height - 1, Math.floor(start.y + t * dy))),
+      x: Math.max(0, Math.min(width - 1, Math.floor(start.x + t * dx))),
+      y: Math.max(0, Math.min(height - 1, Math.floor(start.y + t * dy))),
     };
   }
-  return paintLine(mask, pixel(enter), pixel(exit), value);
+  visitLine(pixel(enter), pixel(exit), visit);
 }

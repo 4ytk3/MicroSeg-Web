@@ -1,9 +1,9 @@
-import type { BinaryMask } from './maskWire.ts';
+import type { EditableMask } from './editableMask.ts';
 
 export type Point = { x: number; y: number };
 type Measurement = { id: number; pixels: number; excluded: boolean };
 export type Polygon = Measurement & { points: Point[] };
-export type MaskAnnotation = Measurement & { mask: BinaryMask };
+export type MaskAnnotation = Measurement & { mask: EditableMask };
 export type Annotation = Polygon | MaskAnnotation;
 
 function cross(a: Point, b: Point, c: Point) {
@@ -118,6 +118,7 @@ function boundHistory(state: EditorState, previous: Snapshot): EditorState {
   // Only charge unique buffers retained by history. Selection, exclusion and
   // polygon edits normally share the current masks.
   const retained = new Set(maskBuffers(state.polygons));
+  const retainedMasks = new Set(state.polygons.flatMap(item => 'mask' in item ? [item.mask] : []));
   let bytesLeft = HISTORY_MASK_BYTES;
   let stepsLeft = HISTORY_STEPS;
 
@@ -128,10 +129,16 @@ function boundHistory(state: EditorState, previous: Snapshot): EditorState {
     if (!buffers.length) return true;
     if (!stepsLeft) return false;
     const extra = new Set(buffers.filter(buffer => !retained.has(buffer)));
+    // Charge each historical tile version conservatively, without walking its
+    // tile tree or counting versions that are still in the current editor.
+    const tileVersions = new Set(next.polygons.flatMap(item =>
+      'mask' in item && item.mask.tileBytes && !retainedMasks.has(item.mask) ? [item.mask] : []));
     let bytes = 0;
+    for (const mask of tileVersions) bytes += mask.tileBytes!;
     for (const buffer of extra) bytes += buffer.byteLength;
     if (bytes > bytesLeft) return false;
     for (const buffer of extra) retained.add(buffer);
+    for (const mask of tileVersions) retainedMasks.add(mask);
     bytesLeft -= bytes;
     stepsLeft--;
     return true;

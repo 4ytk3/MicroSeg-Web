@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type CSSProperties } from 'react';
-import type { BinaryMask } from './maskWire';
+import { MaskRaster, type MaskLayer } from './maskRaster';
 import type { EditorState } from './polygon';
 import type { Preview } from './preview';
 import type { useMaskTools } from './useMaskTools';
@@ -12,8 +12,17 @@ type Props = {
   tools: ReturnType<typeof useMaskTools>;
 };
 
+const colors = {
+  proposal: [255, 180, 55, 160],
+  selected: [80, 255, 200, 155],
+  selectedExcluded: [210, 210, 210, 135],
+  included: [40, 206, 168, 110],
+  excluded: [185, 185, 185, 85],
+} as const;
+
 export function MaskOverlay({ image: { width, height }, style, scale, editor, tools }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
   const { points, box, cursor, tool, candidates, candidate, show, stroke } = tools;
   const proposal = show ? candidates[candidate] : undefined;
@@ -21,26 +30,31 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, to
   const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item)) || (brushing && tools.selected));
 
   useLayoutEffect(() => {
-    if (!canvas.current) return;
-    const context = canvas.current.getContext('2d');
-    if (!context) return;
-    const frame = context.createImageData(width, height);
-    function draw(mask: BinaryMask, color: [number, number, number, number]) {
-      for (let index = 0; index < mask.pixels.length; index++) {
-        if (mask.pixels[index] === 1) frame.data.set(color, index * 4);
-      }
+    const node = canvas.current;
+    if (!node) {
+      raster.current = null;
+      return;
     }
-    for (const item of polygons) {
-      if (overlay && 'mask' in item && item.id !== selected) {
-        draw(item.mask, item.excluded ? [185, 185, 185, 85] : [40, 206, 168, 110]);
-      }
+    if (raster.current?.canvas !== node) {
+      const context = node.getContext('2d');
+      if (!context) return;
+      raster.current = { canvas: node, renderer: new MaskRaster(context, width, height) };
     }
+    const layers: MaskLayer[] = [];
+    if (proposal) layers.push({ mask: proposal, color: colors.proposal });
     if ((overlay || brushing) && tools.selected) {
-      draw(stroke?.target === tools.selected ? stroke.mask : tools.selected.mask,
-        tools.selected.excluded ? [210, 210, 210, 135] : [80, 255, 200, 155]);
+      layers.push({ mask: stroke?.target === tools.selected ? stroke.mask : tools.selected.mask,
+        color: tools.selected.excluded ? colors.selectedExcluded : colors.selected });
     }
-    if (proposal) draw(proposal, [255, 180, 55, 160]);
-    context.putImageData(frame, 0, 0);
+    if (overlay) {
+      for (let i = polygons.length - 1; i >= 0; i--) {
+        const item = polygons[i];
+        if ('mask' in item && item.id !== selected) {
+          layers.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
+        }
+      }
+    }
+    raster.current.renderer.render(layers);
   }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hasMasks]);
 
   return <>

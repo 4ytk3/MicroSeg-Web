@@ -1,3 +1,4 @@
+import { materializeMask } from './editableMask.ts';
 import { decodeMask, encodeMask } from './maskWire.ts';
 import { measurePolygon, newEditor, parseCalibration, type EditorState, type Point } from './polygon.ts';
 import { MAX_BYTES, MAX_PIXELS, type Preview } from './preview.ts';
@@ -191,7 +192,7 @@ export async function encodeSession(source: Source, editor: EditorState) {
   const document = checkedSession({ width, height }, editor);
   document.polygons = document.polygons.map((shape, index) => {
     const item = editor.polygons[index];
-    return 'mask' in item ? { ...shape, mask: encodeMask(item.mask.pixels, width, height) } : shape;
+    return 'mask' in item ? { ...shape, mask: encodeMask(materializeMask(item.mask), width, height) } : shape;
   });
   document.image.sha256 = await hashOriginal(source.file);
   return JSON.stringify(document);

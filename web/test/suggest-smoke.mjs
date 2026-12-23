@@ -217,6 +217,40 @@ try {
   await page.mouse.up();
   await page.setViewportSize({ width: 1360, height: 950 });
   await assertPng(a, 'Mask 1', inside);
+  await page.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const original = proto.createImageData;
+    window.strokeFrames = [];
+    proto.createImageData = function (...args) {
+      if (this.canvas.matches('.mask-overlay')) window.strokeFrames.push(args[0] * args[1]);
+      return original.apply(this, args);
+    };
+  });
+  await drag(a, 0, 0, 1, 0);
+  assert.equal(await page.evaluate(() => window.strokeFrames.length), 0);
+  await click(a, 'Undo');
+  const alpha = (pane, x, y) => pane.locator('.mask-overlay').evaluate(
+    (node, [x, y]) => node.getContext('2d').getImageData(x, y, 1, 1).data[3], [x, y]);
+  // Removing selected pixels reveals an overlapping mask and clears a pixel
+  // with no underlying mask. Cancel, undo and redo each update the canvas.
+  await click(a, 'Remove pixels');
+  await page.mouse.move(...await point(a, 4, 5));
+  await page.mouse.down();
+  await page.mouse.move(...await point(a, 5, 5));
+  assert.equal(await alpha(a, 4, 5), 0);
+  assert.equal(await alpha(a, 5, 5), 110);
+  await view(a).press('Escape');
+  await page.mouse.up();
+  assert.equal(await alpha(a, 4, 5), 155);
+  assert.equal(await alpha(a, 5, 5), 155);
+  await drag(a, 4, 5, 5, 5);
+  assert.equal(await alpha(a, 5, 5), 110);
+  await click(a, 'Undo');
+  assert.equal(await alpha(a, 5, 5), 155);
+  await click(a, 'Redo');
+  assert.equal(await alpha(a, 5, 5), 110);
+  await click(a, 'Undo');
+  await click(a, 'Add pixels');
   // Travel out above the image, parallel to its edge, then re-enter.
   const outsideStart = await point(a, 2, -0.65);
   const outsideEnd = await point(a, 6, -0.65);
@@ -405,6 +439,73 @@ try {
   await button(b, 'Redo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
   assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
 
+  // Benchmark actual pointer events against nine overlapping 16M-pixel masks.
+  const dense = { width: 4000, height: 4000, data: Buffer.alloc(2_000_000, 255).toString('base64') };
+  const large = { ...workSession, selected: 9, nextId: 10,
+    polygons: Array.from({ length: 9 }, (_, i) => ({ id: i + 1, excluded: false, mask: dense })) };
+  await choose(button(page, 'Load session'), 'dense.json', Buffer.from(JSON.stringify(large)), 'application/json');
+  await row(b, 'Mask 9').waitFor({ timeout: 15000 });
+  await click(b, 'Remove pixels');
+  await view(b).scrollIntoViewIfNeeded();
+  const rect = await b.getByRole('img').boundingBox();
+  const startX = Math.round(rect.x + rect.width / 2), startY = Math.round(rect.y + rect.height / 2);
+  const pixelX = Math.floor((startX - rect.x) * 4000 / rect.width);
+  const pixelY = Math.floor((startY - rect.y) * 4000 / rect.height);
+  assert.equal(await alpha(b, pixelX, pixelY), 155);
+  await page.evaluate(() => {
+    window.strokeFrames = [];
+    window.strokeUploads = [];
+    window.largeSlices = 0;
+    const context = CanvasRenderingContext2D.prototype;
+    const create = context.createImageData;
+    context.createImageData = function (...args) {
+      if (this.canvas.matches('.mask-overlay')) window.strokeFrames.push(args[0] * args[1]);
+      return create.apply(this, args);
+    };
+    const put = context.putImageData;
+    context.putImageData = function (frame, ...args) {
+      if (this.canvas.matches('.mask-overlay')) {
+        window.strokeUploads.push(args.length === 6 ? args[4] * args[5] : frame.width * frame.height);
+      }
+      return put.call(this, frame, ...args);
+    };
+    const slice = Uint8Array.prototype.slice;
+    Uint8Array.prototype.slice = function (...args) {
+      if (this.length === 16_000_000) window.largeSlices++;
+      return slice.apply(this, args);
+    };
+  });
+  const timings = [];
+  for (let i = 0; i < 20; i++) {
+    await page.mouse.move(startX, startY + i);
+    const start = performance.now();
+    await page.mouse.down();
+    for (let step = 1; step <= 3; step++) await page.mouse.move(startX + step, startY + i);
+    await page.mouse.up();
+    timings.push(performance.now() - start);
+  }
+  const metric = await page.evaluate(() => ({
+    allocations: window.strokeFrames.length, slices: window.largeSlices,
+    maxUpload: Math.max(...window.strokeUploads), totalUpload: window.strokeUploads.reduce((sum, n) => sum + n, 0),
+  }));
+  assert.equal(metric.allocations, 0);
+  assert.equal(metric.slices, 0);
+  assert(metric.maxUpload > 0 && metric.maxUpload <= 32 * 32);
+  assert.equal(await alpha(b, pixelX, pixelY), 110);
+  const ms = timings.sort((x, y) => x - y);
+  console.log(`4000×4000, 9 dense masks: 20 strokes, median ${((ms[9] + ms[10]) / 2).toFixed(1)} ms, p95 ${ms[18].toFixed(1)} ms, ${metric.totalUpload} pixels uploaded, max ${metric.maxUpload} per upload, no frame allocations or full mask copies`);
+
+  // An unfinished stroke is discarded when switching fields.
+  const y = startY + 30;
+  const sourceY = Math.floor((y - rect.y) * 4000 / rect.height);
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  assert.equal(await alpha(b, pixelX, sourceY), 110);
+  await button(page, 'Field A').evaluate(node => node.click());
+  await page.mouse.up();
+  await selectField('B');
+  assert.equal(await alpha(b, pixelX, sourceY), 155);
+  assert.equal(await alpha(b, pixelX, pixelY), 110);
   assert.deepEqual(errors, []);
   console.log('Synthetic Chromium mask smoke passed');
 } finally {
