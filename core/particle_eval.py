@@ -1,6 +1,7 @@
 """Offline evaluation of precomputed synthetic particle observations."""
 
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
@@ -21,6 +22,13 @@ STOPPED = ("error", "timeout")
 OPERABLE = ("candidate", "no_candidate", "empty")
 OPERATIONS = ("additional_clicks", "box_respecifications", "candidate_selections", "manual_edits")
 INPUT_LIMIT = 16 * 1024 * 1024
+MAX_CONFIGURATIONS = 64
+MAX_IDENTIFIER_LENGTH = 128
+MAX_COMPARISONS = 256
+MAX_PAIRED_TRIALS = 10_000
+MAX_REPORT_ROWS = 10_000
+MAX_MASK_PIXELS = 1_000_000
+MAX_MATCH_WORK = 5_000_000
 
 
 def require(condition, message):
@@ -31,7 +39,8 @@ def require(condition, message):
 def obj(value, label, fields=None):
     require(isinstance(value, dict), f"{label}: expected an object")
     if fields is None:
-        require(all(isinstance(key, str) and key for key in value), f"{label}: empty or invalid key")
+        for key in value:
+            identifier(key, f"{label} key")
     else:
         require(value.keys() <= set(fields.split()), f"{label}: unexpected field")
     return value
@@ -43,7 +52,8 @@ def array(value, label):
 
 
 def identifier(value, label):
-    require(isinstance(value, str) and bool(value.strip()), f"{label}: expected an identifier")
+    require(isinstance(value, str) and len(value) <= MAX_IDENTIFIER_LENGTH and bool(value.strip()),
+            f"{label}: expected 1–{MAX_IDENTIFIER_LENGTH} characters")
     return value
 
 
@@ -99,6 +109,7 @@ class Image:
     views: list
     ignored: set
     reference: dict | None
+    fully_ignored: set
     excluded: dict
     attributes: dict
 
@@ -116,12 +127,17 @@ class Image:
         return 2 * math.sqrt(self.area(pixels)) / math.sqrt(math.pi)
 
 
-def read_image(record):
-    record = obj(record, "image", "sample_id source_id group_id split modality width height "
-                 "pixel_size_nm parent_id view_ids ignore_mask reference excluded_particles")
+def image_dimensions(record):
     width = positive(record.get("width"), "width", integer=True)
     height = positive(record.get("height"), "height", integer=True)
     require(width * height <= INPUT_LIMIT, "image: too many pixels")
+    return width, height
+
+
+def read_image(record):
+    record = obj(record, "image", "sample_id source_id group_id split modality width height "
+                 "pixel_size_nm parent_id view_ids ignore_mask reference excluded_particles")
+    width, height = image_dimensions(record)
     pixel_area, unit = 1, "px"
     if record.get("pixel_size_nm") is not None:
         calibration = array(record["pixel_size_nm"], "pixel_size_nm")
@@ -167,7 +183,9 @@ def read_image(record):
         choice(record.get("modality"), MODALITIES, "modality"),
         width, height, unit, pixel_area,
         None if parent is None else identifier(parent, "parent_id"),
-        views, ignored, reference, excluded, attributes,
+        views, ignored, reference,
+        {key for key, pixels in (reference or {}).items() if pixels.issubset(ignored)},
+        excluded, attributes,
     )
 
 
@@ -205,7 +223,7 @@ class Protocol:
 
     def stratum(self, image, key):
         diameter = image.diameter(image.reference[key])
-        index = sum(diameter >= edge for edge in self.size_edges[image.unit])
+        index = bisect_right(self.size_edges[image.unit], diameter)
         attrs = image.attributes[key]
         return image.modality, image.unit, index, attrs["agglomerated"], attrs["low_contrast"]
 
@@ -311,6 +329,8 @@ def augment(graph, sink):
 
 def match_masks(reference, predictions, threshold):
     """Maximum-cardinality, maximum-IoU matching with an exact ID tie-break."""
+    if not reference or not predictions:
+        return []
     gt_ids = sorted(reference)
     pred_ids = sorted(predictions)
     offset = 1 + len(gt_ids)
@@ -458,14 +478,14 @@ def paired_comparison(trials, left, right, manual=False):
 
 
 def compare_by_modality(trials, left, right, *, manual=False):
+    grouped = defaultdict(list)
+    for trial in trials:
+        grouped[trial["stratum"]["modality"]].append(trial)
     return dict(
         paired_comparison(trials, left, right, manual=manual),
         by_modality={
-            modality: paired_comparison(
-                [trial for trial in trials if trial["stratum"]["modality"] == modality],
-                left, right, manual=manual,
-            )
-            for modality in MODALITIES
+            modality: paired_comparison(selected, left, right, manual=manual)
+            for modality, selected in grouped.items()
         },
     )
 
@@ -473,13 +493,14 @@ def compare_by_modality(trials, left, right, *, manual=False):
 def evaluate_prompts(records, configurations, images, protocol):
     trials = {}
     summaries, strata = defaultdict(list), defaultdict(lambda: defaultdict(list))
+    paired_trials, manual_trials = defaultdict(list), defaultdict(list)
     for name, raw in obj(records, "prompt_trials").items():
         raw = obj(raw, "trial", "image_id particle_id mode prompt manual results")
         image_id = identifier(raw.get("image_id"), "trial image_id")
         require(image_id in images, "trial: expected an evaluation image")
         image = images[image_id]
         key = identifier(raw.get("particle_id"), "trial particle_id")
-        require(image.scorable and key in image.reference and image.reference[key] - image.ignored,
+        require(image.scorable and key in image.reference and key not in image.fully_ignored,
                 "trial: expected a scored reference particle")
         mode = choice(raw.get("mode"), PROMPT_MODES, "trial mode")
         validate_prompt(mode, raw.get("prompt"), image)
@@ -501,18 +522,24 @@ def evaluate_prompts(records, configurations, images, protocol):
             row = image.unit, result
             summaries[config, actual_mode].append(row)
             strata[config, actual_mode][stratum].append(row)
-        trials[name] = dict(image_id=image_id, particle_id=key, mode=mode, prompt=raw["prompt"],
-                            stratum=stratum_fields(stratum), results=scored)
+        trial = dict(image_id=image_id, particle_id=key, mode=mode, prompt=raw["prompt"],
+                     stratum=stratum_fields(stratum), results=scored)
+        trials[name] = trial
+        paired_trials[mode].append(trial)
+        if manual:
+            manual_trials[mode].append(trial)
 
     comparisons = {}
+    manuals = sorted(config for config, modes in configurations.items() if "manual" in modes)
     for mode in PROMPT_MODES:
-        eligible = [trial for trial in trials.values() if trial["mode"] == mode]
         models = sorted(config for config, modes in configurations.items() if mode in modes)
-        manuals = sorted(config for config, modes in configurations.items() if "manual" in modes)
-        comparisons[mode] = [compare_by_modality(eligible, a, b) for a, b in combinations(models, 2)]
+        comparisons[mode] = [
+            compare_by_modality(paired_trials[mode], a, b) for a, b in combinations(models, 2)
+        ] if paired_trials[mode] else []
         comparisons[f"{mode}_vs_manual"] = [
-            compare_by_modality(eligible, a, b, manual=True) for a in models for b in manuals
-        ]
+            compare_by_modality(manual_trials[mode], a, b, manual=True)
+            for a in models for b in manuals
+        ] if manual_trials[mode] else []
     return {
         "trials": trials, "comparisons": comparisons,
         "summary": {
@@ -753,11 +780,86 @@ def coverage(images, protocol):
     result["strata"] = [
         dict(stratum_fields(key), **provenance_counts(image for image, _ in members),
              reference_particles=len(members),
-             fully_ignored_particles=sum(not (image.reference[gt] - image.ignored)
-                                         for image, gt in members))
+             fully_ignored_particles=sum(gt in image.fully_ignored for image, gt in members))
         for key, members in sorted(strata.items(), key=lambda item: str(item[0]))
     ]
     return result
+
+
+def check_report_budget(document, configurations, images):
+    """Bound report expansion and matching before decoding masks or scoring."""
+    mode_counts = Counter(mode for modes in configurations.values() for mode in modes)
+    auto = mode_counts["automatic"]
+    # Fixed summaries, including modality and performance-phase breakdowns.
+    rows = 16 + len(configurations) + 3 * sum(mode_counts.values()) + 6 * sum(
+        mode_counts[mode] for mode in (*PROMPT_MODES, "automatic")
+    )
+    rows += len(images) + len(array(document.get("performance", []), "performance"))
+    rows += len(obj(document.get("excluded_images", {}), "excluded_images"))
+    dimensions, reference_counts = {}, {}
+    mask_pixels = matching_work = 0
+    for key, raw in images.items():
+        raw = obj(raw, "image")
+        width, height = image_dimensions(raw)
+        pixels = width * height
+        reference = raw.get("reference")
+        gt = 0 if reference is None else len(obj(reference, "reference"))
+        excluded = len(obj(raw.get("excluded_particles", {}), "excluded_particles"))
+        mask_pixels += pixels * (gt + excluded + ("ignore_mask" in raw))
+        if raw.get("split") == "evaluation":
+            dimensions[key] = pixels
+            reference_counts[key] = gt
+            rows += auto + gt + excluded  # Image rows, coverage strata and exclusion reasons.
+            matching_work += auto * gt * pixels  # Clipping GT per configuration.
+
+    trials, manual_trials = Counter(), Counter()
+    for raw in obj(document.get("prompt_trials", {}), "prompt_trials").values():
+        raw = obj(raw, "trial")
+        mode = choice(raw.get("mode"), PROMPT_MODES, "trial mode")
+        key = identifier(raw.get("image_id"), "trial image_id")
+        require(key in dimensions, "trial: expected an evaluation image")
+        manual = boolean(raw.get("manual", False), "manual")
+        trials[mode] += 1
+        manual_trials[mode] += manual
+        planned = mode_counts[mode] + manual * mode_counts["manual"]
+        rows += 1 + 2 * planned  # Trial, configured results, worst-case prompt strata.
+        for result in obj(raw.get("results", {}), "trial results").values():
+            if result is not None:
+                obj(result, "prompt result")
+                mask_pixels += dimensions[key] * (("initial_mask" in result) + ("final_mask" in result))
+
+    comparisons = paired_trials = 0
+    for mode in PROMPT_MODES:
+        models = mode_counts[mode]
+        model_pairs = models * (models - 1) // 2
+        manual_pairs = models * mode_counts["manual"]
+        comparisons += model_pairs * bool(trials[mode]) + manual_pairs * bool(manual_trials[mode])
+        paired_trials += model_pairs * trials[mode] + manual_pairs * manual_trials[mode]
+    require(comparisons <= MAX_COMPARISONS and paired_trials <= MAX_PAIRED_TRIALS,
+            f"comparison budget: at most {MAX_COMPARISONS} pairs and "
+            f"{MAX_PAIRED_TRIALS} paired trials")
+    rows += 3 * comparisons
+
+    for config, records in obj(document.get("automatic", {}), "automatic").items():
+        require("automatic" in configurations.get(config, ()), "automatic: unplanned configuration")
+        for key, raw in obj(records, "automatic observations").items():
+            require(key in dimensions, "automatic: expected an evaluation image")
+            if raw is None or obj(raw, "automatic observation").get("status") != "ok":
+                continue
+            predictions = len(obj(raw.get("predictions"), "predictions"))
+            gt, pixels = reference_counts[key], dimensions[key]
+            rows += 2 * (gt + predictions)  # GT results and strata, extra and merged IDs.
+            mask_pixels += predictions * pixels
+            if gt and predictions:
+                pairs = gt * predictions
+                graph_size = gt + predictions
+                matching_work += (
+                    2 * pairs * pixels
+                    + 2 * (pairs + graph_size) * (graph_size + 1) * (min(gt, predictions) + 1)
+                )
+    require(rows <= MAX_REPORT_ROWS, f"report budget: at most {MAX_REPORT_ROWS} estimated rows")
+    require(mask_pixels <= MAX_MASK_PIXELS, f"mask budget: at most {MAX_MASK_PIXELS} input pixels")
+    require(matching_work <= MAX_MATCH_WORK, f"matching budget: at most {MAX_MATCH_WORK} work units")
 
 
 def evaluate(document):
@@ -768,16 +870,20 @@ def evaluate(document):
     choice(document.get("evidence"), ("synthetic",), "evidence")
     metadata = obj(document.get("metadata", {}), "metadata")
     protocol = read_protocol(document.get("protocol"))
+    raw_configurations = obj(document.get("configurations"), "configurations")
+    require(0 < len(raw_configurations) <= MAX_CONFIGURATIONS,
+            f"configurations: expected 1–{MAX_CONFIGURATIONS} configurations")
     configurations = {}
-    for config, modes in obj(document.get("configurations"), "configurations").items():
+    for config, modes in raw_configurations.items():
         configured = [choice(mode, MODES, "configuration mode") for mode in array(modes, "modes")]
         require(configured and len(set(configured)) == len(configured),
                 "configuration: modes must be nonempty and unique")
         require("manual" not in configured or configured == ["manual"],
                 "configuration: manual is a standalone mode")
         configurations[config] = configured
-    require(bool(configurations), "configurations: expected at least one")
-    images = {key: read_image(raw) for key, raw in obj(document.get("images"), "images").items()}
+    raw_images = obj(document.get("images"), "images")
+    check_report_budget(document, configurations, raw_images)
+    images = {key: read_image(raw) for key, raw in raw_images.items()}
     validate_provenance(images)
     excluded = obj(document.get("excluded_images", {}), "excluded_images")
     require(not (excluded.keys() & images.keys()), "image: both registered and excluded")

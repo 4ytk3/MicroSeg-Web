@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from core import particle_eval
 
@@ -49,6 +50,84 @@ def cli(raw):
 
 
 class ParticleEvaluationTests(unittest.TestCase):
+    def test_comparisons_only_for_shared_plans(self):
+        data = dataset()
+        data["images"] = {}
+        data["configurations"] = {f"model-{i}": ["point"] for i in range(40)}
+        run = cli(json.dumps(data))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertLess(len(run.stdout), 250_000)
+        self.assertTrue(all(not pairs for pairs in json.loads(run.stdout)["prompt"]["comparisons"].values()))
+
+        data = dataset()
+        data["prompt_trials"]["p"] = {
+            "image_id": "one", "particle_id": "g", "mode": "point", "prompt": [[0, 0, 1]],
+        }
+        comparisons = particle_eval.evaluate(data)["prompt"]["comparisons"]
+        self.assertEqual(comparisons["box"], [])
+        self.assertEqual(comparisons["point_vs_manual"], [])
+        self.assertEqual(comparisons["point"][0]["planned"], 1)
+        self.assertEqual(list(comparisons["point"][0]["by_modality"]), ["SEM"])
+
+    def test_comparison_budget_rejected_before_building_report(self):
+        data = dataset()
+        data["configurations"] = {f"model-{i}": ["point"] for i in range(40)}
+        data["prompt_trials"]["p"] = {
+            "image_id": "one", "particle_id": "g", "mode": "point", "prompt": [[0, 0, 1]],
+        }
+        with patch.object(particle_eval, "read_image", side_effect=AssertionError("mask decoding started")):
+            with self.assertRaisesRegex(ValueError, "comparison budget"):
+                particle_eval.evaluate(data)
+        run = cli(json.dumps(data))
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stdout, "")
+
+    def test_comparison_budget_counts_repeated_shared_trials(self):
+        data = dataset()
+        data["configurations"] = {f"model-{i}": ["point"] for i in range(16)}
+        data["prompt_trials"] = {
+            str(i): {"image_id": "one", "particle_id": "g", "mode": "point", "prompt": [[0, 0, 1]]}
+            for i in range(84)
+        }
+        with self.assertRaisesRegex(ValueError, "comparison budget"):
+            particle_eval.evaluate(data)
+
+    def test_report_budget_counts_config_image_products_and_strata(self):
+        data = dataset()
+        data["configurations"] = {f"model-{i}": ["automatic"] for i in range(40)}
+        data["images"] = {str(i): image({}) for i in range(300)}
+        with self.assertRaisesRegex(ValueError, "report budget"):
+            particle_eval.evaluate(data)
+
+        data = dataset()
+        data["images"]["one"]["reference"] = {
+            str(i): particle("11000", agglomerated=bool(i % 2)) for i in range(5001)
+        }
+        data["automatic"]["a"] = {"one": {"status": "ok", "predictions": {}}}
+        with self.assertRaisesRegex(ValueError, "report budget"):
+            particle_eval.evaluate(data)
+
+    def test_configurations_masks_and_matching_work_have_separate_limits(self):
+        data = dataset()
+        data["configurations"] = {f"model-{i}": ["manual"] for i in range(65)}
+        with self.assertRaisesRegex(ValueError, "64 configurations"):
+            particle_eval.evaluate(data)
+
+        data = dataset()
+        data["images"]["one"] = image(
+            {"g": particle("1" * 500_001)}, width=500_001, ignore_mask=["0" * 500_001],
+        )
+        with self.assertRaisesRegex(ValueError, "mask budget"):
+            particle_eval.evaluate(data)
+
+        data = dataset()
+        data["images"]["one"]["reference"] = {str(i): particle("11000") for i in range(40)}
+        data["automatic"]["a"] = {
+            "one": {"status": "ok", "predictions": {str(i): ["11000"] for i in range(40)}},
+        }
+        with self.assertRaisesRegex(ValueError, "matching budget"):
+            particle_eval.evaluate(data)
+
     def test_paired_prompt_and_manual_completion_and_missing(self):
         data = dataset()
         data["images"]["one"]["pixel_size_nm"] = [2, 3]
