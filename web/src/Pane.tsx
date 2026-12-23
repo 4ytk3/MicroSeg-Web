@@ -200,7 +200,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (tools.tool && !suggestionDisabled) {
       const point = sourcePoint(event.clientX, event.clientY);
       if (point.x >= 0 && point.x < image!.width && point.y >= 0 && point.y < image!.height
-        && tools.start(event.pointerId, pixelPoint(point))) {
+        && tools.start(event.pointerId, point, pixelPoint(point))) {
         event.currentTarget.setPointerCapture(event.pointerId);
       }
       return;
@@ -223,7 +223,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function move(event: PointerEvent<HTMLDivElement>) {
     if (tools.gesture.current?.pointer === event.pointerId) {
-      tools.move(event.pointerId, pixelPoint(sourcePoint(event.clientX, event.clientY)));
+      const point = sourcePoint(event.clientX, event.clientY);
+      tools.move(event.pointerId, point, pixelPoint(point));
       return;
     }
     const previous = drag.current;
@@ -241,7 +242,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function end(event: PointerEvent<HTMLDivElement>) {
     if (tools.gesture.current?.pointer === event.pointerId) {
-      tools.end(event.pointerId, pixelPoint(sourcePoint(event.clientX, event.clientY)));
+      const point = sourcePoint(event.clientX, event.clientY);
+      tools.end(event.pointerId, point, pixelPoint(point));
       return;
     }
     const previous = drag.current;
@@ -355,7 +357,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
         {draft && <p id={`drawing-${id}`} className="drawing-help">{t.drawing}</p>}
       </div>}
       {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
-        supportsMasks={maskSizeSupported(image.width, image.height)} canAccept={editor.nextId < Number.MAX_SAFE_INTEGER}
+        supportsMasks={maskSizeSupported(image.width, image.height)}
         focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
       <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft || !!tools.tool}
         tabIndex={image ? 0 : undefined}

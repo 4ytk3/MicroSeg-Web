@@ -106,8 +106,48 @@ function snapshot({ polygons, selected }: EditorState): Snapshot {
   return { polygons, selected };
 }
 
+const HISTORY_MASK_BYTES = 64 * 1024 * 1024;
+const HISTORY_STEPS = 128;
+
+function maskBuffers(polygons: Annotation[]) {
+  return polygons.flatMap(item => 'mask' in item ? [item.mask.pixels.buffer] : []);
+}
+
+function boundHistory(state: EditorState): EditorState {
+  // Only charge unique buffers retained by history. Selection, exclusion and
+  // polygon edits normally share the current masks.
+  const retained = new Set(maskBuffers(state.polygons));
+  let bytesLeft = HISTORY_MASK_BYTES;
+  let stepsLeft = HISTORY_STEPS;
+
+  function fit(history: Snapshot[], count: number) {
+    const next = history.at(-count - 1);
+    if (!next || !stepsLeft) return false;
+    const extra = new Set(maskBuffers(next.polygons).filter(buffer => !retained.has(buffer)));
+    let bytes = 0;
+    for (const buffer of extra) bytes += buffer.byteLength;
+    if (bytes > bytesLeft) return false;
+    for (const buffer of extra) retained.add(buffer);
+    bytesLeft -= bytes;
+    stepsLeft--;
+    return true;
+  }
+
+  // Keep contiguous history in both directions, prioritizing the nearest steps.
+  let past = 0, future = 0;
+  let older = true, later = true;
+  while (older || later) {
+    older = older && fit(state.past, past);
+    later = later && fit(state.future, future);
+    if (older) past++;
+    if (later) future++;
+  }
+  return { ...state, past: state.past.slice(state.past.length - past),
+    future: state.future.slice(state.future.length - future) };
+}
+
 export function editPolygons(state: EditorState, polygons: Annotation[], selected = state.selected): EditorState {
-  return { ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] };
+  return boundHistory({ ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] });
 }
 
 export function stepHistory(state: EditorState, redo: boolean): EditorState {
@@ -115,7 +155,7 @@ export function stepHistory(state: EditorState, redo: boolean): EditorState {
   const next = source.at(-1);
   if (!next || state.draft) return state;
   const rest = source.slice(0, -1);
-  return redo
+  return boundHistory(redo
     ? { ...state, ...next, future: rest, past: [...state.past, snapshot(state)] }
-    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] };
+    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] });
 }

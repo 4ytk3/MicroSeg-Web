@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { paintLine } from './maskEdit';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { paintSegment } from './maskEdit';
 import type { BinaryMask } from './maskWire';
 import { editPolygons, type EditorState, type MaskAnnotation, type Point } from './polygon';
 import { PreviewError, type Preview } from './preview';
+import { canAcceptMask } from './session';
 import { MAX_POINTS, requestSuggestions, type Box, type Model, type PromptPoint } from './suggest';
 
 export type MaskTool = 'positive' | 'negative' | 'box' | 'addPixel' | 'removePixel';
@@ -42,6 +43,13 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
   const gesture = useRef<Gesture | null>(null);
   const selected = editor.polygons.find((item): item is MaskAnnotation =>
     item.id === editor.selected && 'mask' in item);
+
+  const { polygons, nextId } = editor;
+  const hasCandidates = candidates.length > 0;
+  const acceptanceFits = useMemo(() => hasCandidates && !!image && canAcceptMask(image, { polygons, nextId }),
+    [hasCandidates, image, polygons, nextId]);
+  const boxInProgress = Boolean(anchor || rubberBand);
+  const canSuggest = !boxInProgress && Boolean(points.length || box);
 
   function invalidate() {
     request.current?.abort();
@@ -117,9 +125,8 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
   }
 
   async function suggest() {
-    if (!image || !current() || request.current || gesture.current || (!points.length && !box)) return;
+    if (!image || !current() || request.current || gesture.current || !canSuggest) return;
     invalidate();
-    setAnchor(null);
     const controller = new AbortController();
     request.current = controller;
     setFeedback('sending');
@@ -141,9 +148,9 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
 
   function accept() {
     const mask = candidates[candidate];
-    if (!mask || accepted.includes(candidate) || !current() || editor.nextId >= Number.MAX_SAFE_INTEGER) return;
+    if (!image || !mask || accepted.includes(candidate) || !current() || !acceptanceFits || boxInProgress || gesture.current) return;
     change(old => {
-      if (old.nextId >= Number.MAX_SAFE_INTEGER || old.draft) return old;
+      if (old.draft || !canAcceptMask(image, old)) return old;
       const item = { id: old.nextId, excluded: false, mask, pixels: mask.pixelCount };
       return { ...editPolygons(old, [...old.polygons, item], item.id), nextId: old.nextId + 1, overlay: true };
     });
@@ -158,7 +165,7 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
   }
 
   function paint(brush: Brush, start: Point, end: Point) {
-    brush.mask.pixelCount += paintLine(brush.mask, start, end, brush.value);
+    brush.mask.pixelCount += paintSegment(brush.mask, start, end, brush.value);
   }
 
   function commitBrush(brush: Brush) {
@@ -170,41 +177,42 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
     });
   }
 
-  function start(pointer: number, point: Point) {
+  function start(pointer: number, position: Point, point: Point) {
     if (!tool || !current() || gesture.current) return false;
     const brush = newBrush(tool);
-    gesture.current = { pointer, start: point, last: point, tool, brush };
+    gesture.current = { pointer, start: point, last: position, tool, brush };
     setCursor(point);
     if (brush) {
       strokeActivity(true);
-      paint(brush, point, point);
+      paint(brush, position, position);
       setStroke(brush);
     }
     if (tool === 'box') {
+      invalidate();
       setAnchor(null);
       setRubberBand(boxFrom(point, point));
     }
     return true;
   }
 
-  function move(pointer: number, point: Point) {
+  function move(pointer: number, position: Point, point: Point) {
     const drawing = gesture.current;
     if (drawing?.pointer !== pointer) return false;
-    if (drawing.last.x === point.x && drawing.last.y === point.y) return true;
+    if (drawing.last.x === position.x && drawing.last.y === position.y) return true;
     setCursor(point);
     if (drawing.brush) {
-      paint(drawing.brush, drawing.last, point);
+      paint(drawing.brush, drawing.last, position);
       setStroke({ ...drawing.brush });
     }
     if (drawing.tool === 'box') setRubberBand(boxFrom(drawing.start, point));
-    drawing.last = point;
+    drawing.last = position;
     return true;
   }
 
-  function end(pointer: number, point: Point) {
+  function end(pointer: number, position: Point, point: Point) {
     const drawing = gesture.current;
     if (drawing?.pointer !== pointer) return false;
-    move(pointer, point);
+    move(pointer, position, point);
     abortGesture();
     if (drawing.brush) commitBrush(drawing.brush);
     else if (drawing.tool === 'box') addBox(drawing.start, point);
@@ -219,7 +227,10 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
     if (tool === 'positive' || tool === 'negative') addPoint(point, tool === 'positive' ? 1 : 0);
     else if (tool === 'box') {
       if (anchor) addBox(anchor, point);
-      else setAnchor(point);
+      else {
+        invalidate();
+        setAnchor(point);
+      }
     } else if (tool) {
       const brush = newBrush(tool);
       if (!brush) return;
@@ -236,6 +247,6 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
   return {
     tool, chooseTool, cancel, model, chooseModel, points, box: rubberBand ?? (anchor && cursor ? boxFrom(anchor, cursor) : box),
     cursor, setCursor, applyCursor, candidates, candidate, pickCandidate, accepted, show, setShow, feedback,
-    suggest, accept, canSuggest: Boolean(points.length || box), selected, stroke, gesture, start, move, end, abortGesture,
+    suggest, accept, canSuggest, boxInProgress, acceptanceFits, selected, stroke, gesture, start, move, end, abortGesture,
   };
 }

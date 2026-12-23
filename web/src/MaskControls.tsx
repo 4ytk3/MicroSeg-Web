@@ -9,11 +9,10 @@ type Props = {
   tools: ReturnType<typeof useMaskTools>;
   disabled: boolean;
   supportsMasks: boolean;
-  canAccept: boolean;
   focusImage: () => void;
 };
 
-export function MaskControls({ id, t, tools, disabled, supportsMasks, canAccept, focusImage }: Props) {
+export function MaskControls({ id, t, tools, disabled, supportsMasks, focusImage }: Props) {
   const [expanded, setExpanded] = useState(false);
   const { tool, feedback, candidates, accepted, cursor } = tools;
   const messages = {
@@ -58,6 +57,7 @@ export function MaskControls({ id, t, tools, disabled, supportsMasks, canAccept,
           {tools.points.length}/{MAX_POINTS} {t.promptPoints}
           {cursor && tool && ` · x ${cursor.x}, y ${cursor.y}`}
           {busy && ` · ${messages.sending}`}
+          {tools.boxInProgress && ` · ${t.finishBox}`}
           {candidates.length > 0 && ` · ${candidates.length} ${t.candidates}`}
         </div>
         {feedback && !busy && <p className="drawing-help error" role="alert">{messages[feedback]}</p>}
@@ -67,8 +67,9 @@ export function MaskControls({ id, t, tools, disabled, supportsMasks, canAccept,
             {t.candidate} {index + 1} · {mask.pixelCount} {t.pixels}{accepted.includes(index) ? ` · ${t.accepted}` : ''}
           </button>)}
           <button aria-pressed={tools.show} onClick={() => tools.setShow(!tools.show)}>{t.showCandidate}</button>
-          <button disabled={!canAccept || accepted.includes(tools.candidate)} onClick={tools.accept}>{t.acceptMask}</button>
+          <button disabled={!tools.acceptanceFits || accepted.includes(tools.candidate)} onClick={tools.accept}>{t.acceptMask}</button>
         </div>}
+        {candidates.length > 0 && !tools.acceptanceFits && <p className="drawing-help" role="status">{t.maskSessionLimit}</p>}
       </fieldset>}
     </div>
     {brush && cursor && <span className="sr-only" role="status">x {cursor.x}, y {cursor.y}</span>}

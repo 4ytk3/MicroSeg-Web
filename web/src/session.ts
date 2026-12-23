@@ -16,6 +16,9 @@ const MAX_POLYGONS = 128;
 const MAX_VERTICES = 256;
 const MAX_TOTAL_VERTICES = 4096;
 const MAX_WORK = 4_000_000;
+// Reserve space for the document header, 128 annotation records and 4,096
+// integer point records, even if selections, calibration and polygons change.
+const MASK_SESSION_METADATA_BYTES = 512 + 128 * MAX_POLYGONS + 32 * MAX_TOTAL_VERTICES;
 
 type Source = Pick<Preview, 'file' | 'width' | 'height'>;
 type SessionAnnotation = { id: number; excluded: boolean } & ({ points: Point[] } | { mask: unknown });
@@ -116,6 +119,26 @@ function readAnnotations(value: unknown, width: number, height: number, nextId: 
   });
 }
 
+function maskBase64Bytes(width: number, height: number) {
+  return 4 * Math.ceil(Math.ceil(width * height / 8) / 3);
+}
+
+export function canAcceptMask({ width, height }: Pick<Source, 'width' | 'height'>,
+  { polygons, nextId }: Pick<EditorState, 'polygons' | 'nextId'>) {
+  if (polygons.length >= MAX_POLYGONS || nextId >= Number.MAX_SAFE_INTEGER) return false;
+  const maskCount = polygons.filter(item => 'mask' in item).length + 1;
+  if (maskCount * maskBase64Bytes(width, height) + MASK_SESSION_METADATA_BYTES > MASK_SESSION_MAX_BYTES) return false;
+  try {
+    readAnnotations(polygons.map(item => 'mask' in item
+      ? { id: item.id, excluded: item.excluded, mask: null }
+      : { id: item.id, excluded: item.excluded, points: item.points }), width, height, nextId, MASK_VERSION);
+    return true;
+  } catch (error) {
+    if (error instanceof SessionError) return false;
+    throw error;
+  }
+}
+
 async function hashOriginal(file: File) {
   if (file.size > MAX_BYTES) limit();
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
@@ -132,8 +155,7 @@ export async function encodeSession(source: Source, editor: EditorState) {
   if (editor.polygons.length > MAX_POLYGONS) limit();
   const version = sessionVersion(editor);
   const maskCount = editor.polygons.filter(item => 'mask' in item).length;
-  const maskBase64Length = 4 * Math.ceil(Math.ceil(width * height / 8) / 3);
-  if (maskCount * maskBase64Length > MASK_SESSION_MAX_BYTES) limit();
+  if (maskCount * maskBase64Bytes(width, height) > MASK_SESSION_MAX_BYTES) limit();
   const polygons = readAnnotations(editor.polygons.map(item => {
     const { id, excluded } = item;
     return 'mask' in item ? { id, excluded, mask: encodeMask(item.mask.pixels, width, height) }

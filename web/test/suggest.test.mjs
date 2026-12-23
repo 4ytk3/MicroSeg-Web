@@ -79,3 +79,59 @@ test('mixed sessions restore versioned independent masks and polygon measurement
   bad.polygons[1].mask.width = 2;
   await assert.rejects(loadSession(new Blob([JSON.stringify(bad)]), image), { code: 'sessionInvalid' });
 });
+
+test('session preflight allows nine full-size masks and rejects the tenth', async () => {
+  const { canAcceptMask } = await import('../src/session.ts');
+  const source = { ...image, width: 4000, height: 4000 };
+  const mask = { width: 4000, height: 4000, pixels: new Uint8Array(16_000_000), pixelCount: 0 };
+  const makeEditor = count => ({ ...newEditor(), nextId: count + 1, polygons: Array.from({ length: count },
+    (_, i) => ({ id: i + 1, excluded: false, pixels: 0, mask })) });
+  assert.equal(canAcceptMask(source, makeEditor(8)), true);
+  assert.equal(canAcceptMask(source, makeEditor(9)), false);
+  const json = await encodeSession(source, makeEditor(9));
+  assert.equal((await loadSession(new Blob([json]), source)).polygons.length, 9);
+  // Payload alone fits one more, but a conservative metadata reserve rules it out.
+  const almostFull = { ...image, width: 4000, height: 3774 };
+  const base64Bytes = 4 * Math.ceil(Math.ceil(almostFull.width * almostFull.height / 8) / 3);
+  assert(base64Bytes * 10 < 24 * 1024 * 1024);
+  assert.equal(canAcceptMask(almostFull, makeEditor(9)), false);
+  const full = { ...newEditor(), nextId: 129, polygons: Array.from({ length: 128 },
+    (_, i) => ({ id: i + 1, excluded: false, pixels: 0, mask })) };
+  assert.equal(canAcceptMask(image, full), false);
+});
+
+test('brush clips crossed segments and ignores motion parallel to an edge outside', async () => {
+  const { paintSegment } = await import('../src/maskEdit.ts');
+  const mask = { width: 5, height: 3, pixels: new Uint8Array(15), pixelCount: 0 };
+  assert.equal(paintSegment(mask, { x: 1, y: -0.2 }, { x: 4, y: -0.1 }, 1), 0);
+  assert.equal(paintSegment(mask, { x: 1, y: 3 }, { x: 4, y: 3 }, 1), 0);
+  assert.equal(paintSegment(mask, { x: 1.5, y: 1.5 }, { x: 1.5, y: -1 }, 1), 2);
+  assert.equal(paintSegment(mask, { x: 3.5, y: -1 }, { x: 3.5, y: 1.5 }, 1), 2);
+  assert.equal(paintSegment(mask, { x: -2, y: 2.5 }, { x: 7, y: 2.5 }, 1), 5);
+  assert.deepEqual([...mask.pixels], [0,1,0,1,0, 0,1,0,1,0, 1,1,1,1,1]);
+});
+
+test('full-size brush snapshots are bounded and the latest undo and redo preserve bits', async () => {
+  const { editPolygons, stepHistory } = await import('../src/polygon.ts');
+  const bytes = 16_000_000;
+  let editor = newEditor();
+  for (let i = 0; i < 9; i++) {
+    const pixels = new Uint8Array(bytes);
+    pixels[i] = 1;
+    editor = editPolygons(editor, [{ id: 1, excluded: false, pixels: 1,
+      mask: { width: 4000, height: 4000, pixels, pixelCount: 1 } }], 1);
+  }
+  function retained(state) {
+    const historical = new Set([...state.past, ...state.future]
+      .flatMap(item => item.polygons.map(annotation => annotation.mask.pixels.buffer)));
+    historical.delete(state.polygons[0].mask.pixels.buffer);
+    return [...historical].reduce((sum, buffer) => sum + buffer.byteLength, 0);
+  }
+  assert(retained(editor) <= 64 * 1024 * 1024);
+  editor = stepHistory(editor, false);
+  assert.equal(editor.polygons[0].mask.pixels[7], 1);
+  assert(retained(editor) <= 64 * 1024 * 1024);
+  editor = stepHistory(editor, true);
+  assert.equal(editor.polygons[0].mask.pixels[8], 1);
+  assert(retained(editor) <= 64 * 1024 * 1024);
+});

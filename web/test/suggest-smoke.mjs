@@ -33,6 +33,7 @@ try {
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
   // Deliver delayed responses even after the UI aborts to exercise its identity guard.
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch;
@@ -167,6 +168,16 @@ try {
   assert.deepEqual(requests[0].body, sourceA);
   assert.deepEqual(requests[0].prompt, { model: 'sam2.1', requestId: requests[0].prompt.requestId,
     points: [[2, 2, 1], [3, 2, 0]], box: [0, 0, 16, 12] });
+  // A first replacement corner invalidates candidates and blocks old prompt submission.
+  await view(a).press('Space');
+  assert.equal(await button(a, 'Get suggestions').isEnabled(), false);
+  assert.equal(await button(a, 'Accept candidate').count(), 0);
+  await view(a).press('ArrowRight');
+  await view(a).press('ArrowDown');
+  await view(a).press('Space');
+  await click(a, 'Get suggestions');
+  await button(a, 'Candidate 2 · 16 pixels').waitFor();
+  assert.deepEqual(requests[1].prompt.box, [0, 0, 2, 2]);
   assert.equal(await button(a, 'Show candidate').getAttribute('aria-pressed'), 'true');
   await click(a, 'Show candidate');
   assert.equal(await a.locator('.mask-overlay').count(), 0);
@@ -180,6 +191,18 @@ try {
   await a.getByText('160 nm²', { exact: true }).waitFor();
   await click(row(a, 'Mask 1'), 'Mask 1');
   await click(a, 'Add pixels');
+  // Travel out above the image, parallel to its edge, then re-enter.
+  const outsideStart = await point(a, 2, -0.65);
+  const outsideEnd = await point(a, 6, -0.65);
+  const reentry = await point(a, 6, 1);
+  await page.mouse.move(...await point(a, 2, 1));
+  await page.mouse.down();
+  await page.mouse.move(...outsideStart);
+  await page.mouse.move(...outsideEnd);
+  await page.mouse.move(...reentry);
+  await page.mouse.up();
+  await assertPng(a, 'Mask 1', (x, y) => inside(x, y) || ((x === 2 || x === 6) && y < 2));
+  await click(a, 'Undo');
   await drag(a, 3, 4, 8, 4);
   await click(a, 'Remove pixels');
   for (let i = 0; i < 4; i++) await view(a).press('ArrowLeft');
@@ -212,7 +235,6 @@ try {
   const sidecar = JSON.parse(session.bytes);
   assert.deepEqual(sidecar.polygons.map(item => item.mask ?? item.points.length), [wire(edited), wire(second), 4]);
 
-  page.once('dialog', dialog => dialog.accept());
   await page.reload();
   await click(page, 'EN');
   await choose(button(a, 'Open image'), 'renamed-synthetic.png', sourceA);
@@ -249,6 +271,16 @@ try {
   await delayed(a, () => click(a, 'Cancel suggestions'));
   await keyboardPrompt(a);
   await delayed(a, async () => {
+    await click(a, 'Box');
+    await view(a).press('Space');
+    assert.equal(await button(a, 'Get suggestions').isEnabled(), false);
+  });
+  await view(a).press('ArrowDown');
+  await view(a).press('Space');
+  assert.equal(await button(a, 'Get suggestions').isEnabled(), true);
+  await click(a, 'Cancel suggestions');
+  await keyboardPrompt(a);
+  await delayed(a, async () => {
     await selectField('B');
     await selectField('A');
   });
@@ -262,7 +294,6 @@ try {
   }
   status = 200;
   await delayed(a, async () => {
-    page.once('dialog', dialog => dialog.accept());
     await choose(button(page, 'Replace image'), 'replacement.png', replacement);
     await a.getByRole('img', { name: 'replacement.png' }).waitFor();
   });
@@ -279,6 +310,23 @@ try {
   await click(b, 'Accept candidate');
   assert.deepEqual(requests.at(-1).body, sourceB);
   assert.deepEqual(requests.at(-1).prompt.box, [8, 6, 10, 8]);
+
+  // Load a synthetic session at the annotation cap to verify the notice and
+  // recovery through deletion without rendering large fixtures in Chromium.
+  await choose(button(page, 'Replace image'), 'limit.png', sourceA);
+  await b.getByRole('img', { name: 'limit.png' }).waitFor();
+  const full = { ...sidecar, nextId: 129, selected: 1, polygons: Array.from({ length: 128 }, (_, i) =>
+    ({ id: i + 1, excluded: false, mask: wire(second) })) };
+  await choose(button(page, 'Load session'), 'full.json', Buffer.from(JSON.stringify(full)), 'application/json');
+  await page.getByText('Session loaded.', { exact: true }).waitFor();
+  await click(b, 'Mask suggestions');
+  await keyboardPrompt(b);
+  await click(b, 'Get suggestions');
+  await b.getByText('This session is at its save limit. Delete an annotation to accept another mask.').waitFor();
+  assert.equal(await button(b, 'Accept candidate').isEnabled(), false);
+  await click(row(b, 'Mask 128'), 'Delete');
+  await click(b, 'Accept candidate');
+  await row(b, 'Mask 129').waitFor();
   await click(page, 'JA');
   await page.getByRole('region', { name: '視野 B', exact: true }).getByRole('button', { name: '画素を追加' }).waitFor();
   assert.deepEqual(errors, []);
