@@ -167,7 +167,7 @@ test('session rejects hostile schema, geometry and resource usage before restori
   const { newEditor } = await polygonModule();
   const { image, document } = await sessionFixture();
   const changes = [
-    doc => { doc.version = 2; },
+    doc => { doc.version = 3; },
     doc => { doc.metric.calibrationUnit = 'mm/px'; },
     doc => { doc.image.sha256 = '0'.repeat(63); },
     doc => { doc.image.path = '/tmp/private'; },

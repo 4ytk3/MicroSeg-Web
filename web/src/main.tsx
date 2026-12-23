@@ -4,7 +4,7 @@ import { copy, type Copy } from './copy';
 import { Pane } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewError, PreviewSlot, readToken, type Preview } from './preview';
-import { downloadSession, encodeSession, loadSession, SessionError } from './session';
+import { downloadSession, encodeSession, loadSession, sessionVersion, SessionError } from './session';
 import { FIT, type Transform } from './transform';
 import './style.css';
 
@@ -23,8 +23,9 @@ type FieldState = {
   view: Transform;
   editor: EditorState;
   cleanEditor: EditorState;
-  vertexEditing?: boolean;
+  geometryEditing?: boolean;
   sessionRevision: number;
+  replacementRevision: number;
   sessionBusy?: boolean;
   notice?: Notice;
   pending?: boolean;
@@ -34,11 +35,11 @@ type SessionRequest = { id: Field; image: Preview; editor: EditorState };
 
 function emptyField(image?: Preview, notice?: Notice): FieldState {
   const editor = newEditor();
-  return { image, view: FIT, editor, cleanEditor: editor, sessionRevision: 0, notice };
+  return { image, view: FIT, editor, cleanEditor: editor, sessionRevision: 0, replacementRevision: 0, notice };
 }
 
-function dirty({ editor, cleanEditor, vertexEditing }: FieldState) {
-  return vertexEditing || editor.draft !== null || editor.polygons !== cleanEditor.polygons
+function dirty({ editor, cleanEditor, geometryEditing }: FieldState) {
+  return geometryEditing || editor.draft !== null || editor.polygons !== cleanEditor.polygons
     || editor.calibration !== cleanEditor.calibration || editor.selected !== cleanEditor.selected
     || editor.nextId !== cleanEditor.nextId || editor.past !== cleanEditor.past || editor.future !== cleanEditor.future;
 }
@@ -124,8 +125,11 @@ function App() {
 
   function choose(id: Field) {
     activate(id);
-    if (session.current?.id === id) finishSession(session.current, { key: 'sessionConflict', error: true });
-    else setField(id, previous => ({ ...previous, notice: undefined }));
+    const request = session.current;
+    const interrupted = request?.id === id;
+    if (interrupted) finishSession(request, { key: 'sessionConflict', error: true });
+    setField(id, previous => ({ ...previous, notice: interrupted ? previous.notice : undefined,
+      replacementRevision: previous.replacementRevision + 1 }));
     const { editor, image } = latest.current[id];
     target.current = { id, editor, image, fieldSwitches: fieldSwitches.current };
     input.current?.click();
@@ -149,7 +153,7 @@ function App() {
       });
     }, () => {
       const current = latest.current[id];
-      if (current.image !== image || current.editor !== editor || current.vertexEditing
+      if (current.image !== image || current.editor !== editor || current.geometryEditing
         || (image && fieldSwitches.current !== choice.fieldSwitches)) {
         notice = { key: 'replacementConflict', error: true };
         return false;
@@ -164,10 +168,10 @@ function App() {
 
   function startSession(key: 'sessionSaving' | 'sessionLoading') {
     const id = activeField.current;
-    const { image, editor, pending, vertexEditing } = latest.current[id];
+    const { image, editor, pending, geometryEditing } = latest.current[id];
     if (!image || pending || session.current) return;
-    if (vertexEditing) {
-      setField(id, previous => ({ ...previous, notice: { key: 'sessionVertex', error: true } }));
+    if (geometryEditing) {
+      setField(id, previous => ({ ...previous, notice: { key: 'sessionEditInProgress', error: true } }));
       return;
     }
     const request = { id, image, editor };
@@ -179,7 +183,7 @@ function App() {
   function sessionUnchanged(request: SessionRequest) {
     if (session.current !== request) return false;
     const field = latest.current[request.id];
-    if (field.editor === request.editor && field.image === request.image && !field.pending && !field.vertexEditing) return true;
+    if (field.editor === request.editor && field.image === request.image && !field.pending && !field.geometryEditing) return true;
     finishSession(request, { key: 'sessionConflict', error: true });
     return false;
   }
@@ -196,7 +200,7 @@ function App() {
     try {
       const json = await encodeSession(request.image, request.editor);
       if (!sessionUnchanged(request)) return;
-      downloadSession(json);
+      downloadSession(json, sessionVersion(request.editor));
       // The browser can cancel the download after this request.
       finishSession(request, { key: 'sessionDownloadRequested' });
     } catch (error) {
@@ -299,17 +303,26 @@ function App() {
           <div className="panes" role="region" aria-label={t.views}>
             {(layout === 'focus' ? [active] : fields).map(id => {
               const pane = state[id];
+              const switched = fieldSwitches.current;
+              function currentSuggestion() {
+                const current = latest.current[id];
+                return activeField.current === id && switched === fieldSwitches.current
+                  && current.image === pane.image && current.sessionRevision === pane.sessionRevision
+                  && current.replacementRevision === pane.replacementRevision && !current.pending && !current.sessionBusy;
+              }
               function changePane(change: (previous: FieldState) => FieldState) {
                 setField(id, previous => previous.image === pane.image && previous.sessionRevision === pane.sessionRevision
                   ? change(previous) : previous);
               }
               return <div className="pane-stack" key={id}>
                 <Pane key={`${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === active}
-                  image={pane.image} view={pane.view} editor={pane.editor} t={t} lang={lang}
+                  image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}`}
+                  suggestionDisabled={id !== active || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
+                  view={pane.view} editor={pane.editor} t={t} lang={lang}
                   activate={() => activate(id)} open={() => choose(id)}
                   changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
-                  vertexActivity={editing => changePane(previous => ({
-                    ...previous, vertexEditing: editing, editor: editing ? { ...previous.editor } : previous.editor,
+                  geometryActivity={editing => changePane(previous => ({
+                    ...previous, geometryEditing: editing, editor: editing ? { ...previous.editor } : previous.editor,
                   }))}
                   update={change => changePane(previous => ({ ...previous, view: change(previous.view) }))} />
                 {pane.pending && <div className="pane-message" role="status">{t.loading}</div>}

@@ -180,3 +180,16 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4p
 @media (prefers-reduced-motion: reduce) {
   .app *, .app *::before, .app *::after { animation: none; transition: none; }
 }
+
+.mask-controls { display: grid; gap: 4px; }
+.mask-controls select { max-width: 100%; font: inherit; }
+.suggestion-tools { min-width: 0; border: 0; margin: 0; }
+.candidate-controls { display: flex; flex-wrap: wrap; gap: 5px; }
+.mask-overlay, .mask-guides { position: absolute; left: 50%; top: 50%; pointer-events: none; }
+.mask-overlay { image-rendering: pixelated; }
+.mask-guides { overflow: visible; z-index: 1; }
+.mask-guides > * { vector-effect: non-scaling-stroke; stroke-width: 2px; }
+.prompt-positive { fill: #20d6a6; stroke: #082922; }
+.prompt-negative { fill: #ff8c87; stroke: #3c1110; stroke-dasharray: 2 2; }
+.prompt-box { fill: none; stroke: #ffe098; stroke-dasharray: 5 3; }
+.mask-cursor { fill: none; stroke: white; filter: drop-shadow(0 0 1px black); }

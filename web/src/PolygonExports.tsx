@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Polygon } from './polygon';
+import type { Annotation } from './polygon';
 import { downloadPolygonFile, MaskSizeError, polygonMask } from './polygonDownload';
 import { polygonCsv } from './polygonExport';
 import './polygonExports.css';
@@ -55,7 +55,7 @@ function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProp
 }
 
 export function PolygonCsvExport({ field, lang, disabled, polygons, scale }: ExportProps & {
-  polygons: Polygon[];
+  polygons: Annotation[];
   scale: number | null;
 }) {
   const text = labels[lang === 'ja' ? 'ja' : 'en'];
@@ -66,7 +66,7 @@ export function PolygonCsvExport({ field, lang, disabled, polygons, scale }: Exp
 }
 
 export function PolygonMaskExport({ field, lang, disabled, polygon, name }: ExportProps & {
-  polygon: Polygon;
+  polygon: Annotation;
   name: string;
 }) {
   const text = labels[lang === 'ja' ? 'ja' : 'en'];

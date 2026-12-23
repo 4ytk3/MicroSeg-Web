@@ -1,5 +1,5 @@
 import type { Copy } from './copy';
-import { editPolygons, parseCalibration, type EditorState, type Polygon } from './polygon';
+import { editPolygons, parseCalibration, type EditorState, type Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
 import { PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
 
@@ -8,7 +8,7 @@ type Props = {
   t: Copy;
   lang: string;
   editor: EditorState;
-  polygons: Polygon[];
+  polygons: Annotation[];
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
@@ -55,9 +55,9 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
           polygons={editor.polygons} scale={calibration} />
         {invalidCalibration && <span id={`calibration-error-${id}`} className="error">{t.calibrationError}</span>}
       </div>
-      {polygons.length > 0 && <ul className="polygon-list" aria-label={t.polygons}>
+      {polygons.length > 0 && <ul className="polygon-list" aria-label={polygons.some(item => 'mask' in item) ? t.annotations : t.polygons}>
         {polygons.map((polygon, index) => {
-          const name = `${t.polygon} ${count.format(polygon.id)}`;
+          const name = `${'mask' in polygon ? t.mask : t.polygon} ${count.format(polygon.id)}`;
           return <li key={polygon.id} data-selected={editor.selected === polygon.id}>
             <div className="polygon-row" role="group" aria-label={name}>
               <button aria-pressed={editor.selected === polygon.id} disabled={drawing}

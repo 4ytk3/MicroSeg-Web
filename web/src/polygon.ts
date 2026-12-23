@@ -1,5 +1,10 @@
+import type { BinaryMask } from './maskWire.ts';
+
 export type Point = { x: number; y: number };
-export type Polygon = { id: number; points: Point[]; pixels: number; excluded: boolean };
+type Measurement = { id: number; pixels: number; excluded: boolean };
+export type Polygon = Measurement & { points: Point[] };
+export type MaskAnnotation = Measurement & { mask: BinaryMask };
+export type Annotation = Polygon | MaskAnnotation;
 
 function cross(a: Point, b: Point, c: Point) {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -83,7 +88,7 @@ export function parseCalibration(input: string) {
   return Number.isFinite(number) && number > 0 ? number : NaN;
 }
 
-type Snapshot = { polygons: Polygon[]; selected: number | null };
+type Snapshot = { polygons: Annotation[]; selected: number | null };
 export type EditorState = Snapshot & {
   past: Snapshot[];
   future: Snapshot[];
@@ -101,7 +106,7 @@ function snapshot({ polygons, selected }: EditorState): Snapshot {
   return { polygons, selected };
 }
 
-export function editPolygons(state: EditorState, polygons: Polygon[], selected = state.selected): EditorState {
+export function editPolygons(state: EditorState, polygons: Annotation[], selected = state.selected): EditorState {
   return { ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] };
 }
 

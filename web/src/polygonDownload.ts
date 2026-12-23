@@ -1,9 +1,9 @@
-import { rasterizePolygon, type Polygon } from './polygon';
+import { rasterizePolygon, type Annotation } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 
 export class MaskSizeError extends Error {}
 
-export async function polygonMask(polygon: Polygon, width: number, height: number): Promise<Blob> {
+export async function polygonMask(polygon: Annotation, width: number, height: number): Promise<Blob> {
   if (!maskSizeSupported(width, height)) throw new MaskSizeError();
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -12,9 +12,22 @@ export async function polygonMask(polygon: Polygon, width: number, height: numbe
     // An opaque canvas starts black. Integer spans paint only whole pixels.
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Canvas unavailable');
-    context.fillStyle = '#fff';
-    const pixels = rasterizePolygon(polygon.points, width, height, (x, y, w, h) => context.fillRect(x, y, w, h));
-    if (pixels === null) throw new Error('Invalid polygon');
+    if ('mask' in polygon) {
+      const { mask } = polygon;
+      if (mask.width !== width || mask.height !== height) throw new Error('Invalid mask dimensions');
+      const image = context.createImageData(width, height);
+      for (let i = 0; i < mask.pixels.length; i++) {
+        const shade = mask.pixels[i] * 255;
+        const offset = i * 4;
+        image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = shade;
+        image.data[offset + 3] = 255;
+      }
+      context.putImageData(image, 0, 0);
+    } else {
+      context.fillStyle = '#fff';
+      const pixels = rasterizePolygon(polygon.points, width, height, (x, y, w, h) => context.fillRect(x, y, w, h));
+      if (pixels === null) throw new Error('Invalid polygon');
+    }
     return await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(blob => {
         if (blob?.type === 'image/png' && blob.size > 0) resolve(blob);
