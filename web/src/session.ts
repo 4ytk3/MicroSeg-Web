@@ -1,21 +1,28 @@
+import { materializeMask } from './editableMask.ts';
+import { decodeMask, encodeMask } from './maskWire.ts';
 import { measurePolygon, newEditor, parseCalibration, type EditorState, type Point } from './polygon.ts';
 import { MAX_BYTES, MAX_PIXELS, type Preview } from './preview.ts';
 
 const FORMAT = 'microseg.session';
-const VERSION = 1;
+const POLYGON_VERSION = 1;
+const MASK_VERSION = 2;
 const METRIC = {
   definition: 'pixel-center-including-boundary', version: 1, coordinateUnit: 'px',
   pixelAreaUnit: 'px²', calibrationUnit: 'nm/px', calibratedAreaUnit: 'nm²',
 };
 
 export const SESSION_MAX_BYTES = 256 * 1024;
+const MASK_SESSION_MAX_BYTES = 24 * 1024 * 1024;
 const MAX_POLYGONS = 128;
 const MAX_VERTICES = 256;
 const MAX_TOTAL_VERTICES = 4096;
 const MAX_WORK = 4_000_000;
+// Reserve space for the document header, 128 annotation records and 4,096
+// integer point records, even if selections, calibration and polygons change.
+const MASK_SESSION_METADATA_BYTES = 512 + 128 * MAX_POLYGONS + 32 * MAX_TOTAL_VERTICES;
 
 type Source = Pick<Preview, 'file' | 'width' | 'height'>;
-type SessionPolygon = { id: number; excluded: boolean; points: Point[] };
+type SessionAnnotation = { id: number; excluded: boolean } & ({ points: Point[] } | { mask: unknown });
 type SessionErrorCode = 'sessionInvalid' | 'sessionLimit' | 'sessionMismatch' | 'sessionDraft' | 'sessionCalibration';
 
 export class SessionError extends Error {
@@ -76,18 +83,21 @@ function checkJsonKeys(text: string) {
   }
 }
 
-function readPolygons(value: unknown, width: number, height: number, nextId: number): SessionPolygon[] {
+function readAnnotations(value: unknown, width: number, height: number, nextId: number,
+  version: number): SessionAnnotation[] {
   if (!Array.isArray(value)) invalid();
   if (value.length > MAX_POLYGONS) limit();
   const ids = new Set<number>();
   let total = 0;
   let work = 0;
   return value.map(item => {
-    const polygon = exactObject(item, ['id', 'excluded', 'points']);
+    const hasMask = version === MASK_VERSION && item !== null && typeof item === 'object' && Object.hasOwn(item, 'mask');
+    const polygon = exactObject(item, ['id', 'excluded', hasMask ? 'mask' : 'points']);
     const id = integer(polygon.id, 1, nextId - 1);
-    if (ids.has(id) || typeof polygon.excluded !== 'boolean' || !Array.isArray(polygon.points)
-      || polygon.points.length < 3) invalid();
+    if (ids.has(id) || typeof polygon.excluded !== 'boolean') invalid();
     ids.add(id);
+    if (hasMask) return { id, excluded: polygon.excluded, mask: polygon.mask };
+    if (!Array.isArray(polygon.points) || polygon.points.length < 3) invalid();
     const count = polygon.points.length;
     total += count;
     if (count > MAX_VERTICES || total > MAX_TOTAL_VERTICES) limit();
@@ -110,44 +120,99 @@ function readPolygons(value: unknown, width: number, height: number, nextId: num
   });
 }
 
+function maskBase64Bytes(width: number, height: number) {
+  return 4 * Math.ceil(Math.ceil(width * height / 8) / 3);
+}
+
+export function canAcceptMask({ width, height }: Pick<Source, 'width' | 'height'>,
+  { polygons, nextId }: Pick<EditorState, 'polygons' | 'nextId'>) {
+  if (polygons.length >= MAX_POLYGONS || nextId >= Number.MAX_SAFE_INTEGER) return false;
+  const maskCount = polygons.filter(item => 'mask' in item).length + 1;
+  if (maskCount * maskBase64Bytes(width, height) + MASK_SESSION_METADATA_BYTES > MASK_SESSION_MAX_BYTES) return false;
+  try {
+    readAnnotations(polygons.map(item => 'mask' in item
+      ? { id: item.id, excluded: item.excluded, mask: null }
+      : { id: item.id, excluded: item.excluded, points: item.points }), width, height, nextId, MASK_VERSION);
+    return true;
+  } catch (error) {
+    if (error instanceof SessionError) return false;
+    throw error;
+  }
+}
+
 async function hashOriginal(file: File) {
   if (file.size > MAX_BYTES) limit();
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function encodeSession(source: Source, editor: EditorState) {
-  if (editor.draft !== null) throw new SessionError('sessionDraft');
+function checkedSession({ width, height }: Pick<Source, 'width' | 'height'>, editor: EditorState) {
   const calibration = parseCalibration(editor.calibration);
-  if (Number.isNaN(calibration)) throw new SessionError('sessionCalibration');
-  const { width, height } = bounds(source.width, source.height);
   const { selected } = editor;
   const nextId = integer(editor.nextId, 1);
   if (editor.polygons.length > MAX_POLYGONS) limit();
-  const polygons = readPolygons(editor.polygons.map(({ id, excluded, points }) => ({ id, excluded, points })),
-    width, height, nextId);
-  if (selected !== null && !polygons.some(polygon => polygon.id === selected)) invalid();
-  const sha256 = await hashOriginal(source.file);
-  const json = JSON.stringify({
-    format: FORMAT, version: VERSION, image: { width, height, sha256 }, metric: METRIC,
-    calibration, nextId, selected, polygons,
+  const version = sessionVersion(editor);
+  const masks = editor.polygons.filter(item => 'mask' in item).length;
+  const dataBytes = masks * maskBase64Bytes(width, height);
+  if (dataBytes > sessionByteLimit(version)) limit();
+  // Base64 is ASCII and JSON does not escape its alphabet. Count the payload
+  // separately so geometry validation never encodes a pixel buffer.
+  const polygons = readAnnotations(editor.polygons.map(item => {
+    const { id, excluded } = item;
+    return 'mask' in item ? { id, excluded, mask: { width, height, data: '' } }
+      : { id, excluded, points: item.points };
+  }), width, height, nextId, version);
+  if (selected !== null && !polygons.some(item => item.id === selected)) invalid();
+  const document = {
+    format: FORMAT, version, image: { width, height, sha256: '0'.repeat(64) }, metric: METRIC,
+    calibration: Number.isNaN(calibration) ? null : calibration, nextId, selected, polygons,
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(document)).length;
+  if (bytes + dataBytes > sessionByteLimit(version)) limit();
+  return document;
+}
+
+export function preservesSessionGeometry(source: Pick<Source, 'width' | 'height'>, before: EditorState,
+  after: EditorState) {
+  if (before.polygons === after.polygons
+    || (sessionVersion(before) === POLYGON_VERSION && sessionVersion(after) === POLYGON_VERSION)) return true;
+  try {
+    checkedSession(source, after);
+    return true;
+  } catch (error) {
+    if (error instanceof SessionError) return false;
+    throw error;
+  }
+}
+
+export async function encodeSession(source: Source, editor: EditorState) {
+  if (editor.draft !== null) throw new SessionError('sessionDraft');
+  if (Number.isNaN(parseCalibration(editor.calibration))) throw new SessionError('sessionCalibration');
+  const { width, height } = bounds(source.width, source.height);
+  const document = checkedSession({ width, height }, editor);
+  document.polygons = document.polygons.map((shape, index) => {
+    const item = editor.polygons[index];
+    return 'mask' in item ? { ...shape, mask: encodeMask(materializeMask(item.mask), width, height) } : shape;
   });
-  if (new TextEncoder().encode(json).length > SESSION_MAX_BYTES) limit();
-  return json;
+  document.image.sha256 = await hashOriginal(source.file);
+  return JSON.stringify(document);
 }
 
 export async function loadSession(file: Blob, source: Source): Promise<EditorState> {
-  if (file.size > SESSION_MAX_BYTES) limit();
+  if (file.size > MASK_SESSION_MAX_BYTES) limit();
   let value: unknown;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
     value = JSON.parse(text);
     checkJsonKeys(text);
   } catch {
+    if (file.size > SESSION_MAX_BYTES) limit();
     invalid();
   }
   const doc = exactObject(value, ['format', 'version', 'image', 'metric', 'calibration', 'nextId', 'selected', 'polygons']);
-  if (doc.format !== FORMAT || doc.version !== VERSION) invalid();
+  const version = doc.version;
+  if (doc.format !== FORMAT || (version !== POLYGON_VERSION && version !== MASK_VERSION)) invalid();
+  if (file.size > sessionByteLimit(version)) limit();
   const metric = exactObject(doc.metric, Object.keys(METRIC));
   if (Object.entries(METRIC).some(([key, expected]) => metric[key] !== expected)) invalid();
   const image = exactObject(doc.image, ['width', 'height', 'sha256']);
@@ -157,11 +222,19 @@ export async function loadSession(file: Blob, source: Source): Promise<EditorSta
   const nextId = integer(doc.nextId, 1);
   const calibration = doc.calibration;
   if (calibration !== null && !positiveNumber(calibration)) invalid();
-  const shapes = readPolygons(doc.polygons, width, height, nextId);
+  const shapes = readAnnotations(doc.polygons, width, height, nextId, version);
   const selected = doc.selected === null ? null : integer(doc.selected, 1, nextId - 1);
   if (selected !== null && !shapes.some(polygon => polygon.id === selected)) invalid();
   if (image.sha256 !== await hashOriginal(source.file)) throw new SessionError('sessionMismatch');
   const polygons = shapes.map(shape => {
+    if ('mask' in shape) {
+      try {
+        const mask = decodeMask(shape.mask, width, height);
+        return { ...shape, mask, pixels: mask.pixelCount };
+      } catch {
+        invalid();
+      }
+    }
     const pixels = measurePolygon(shape.points, width, height);
     if (pixels === null) invalid();
     return { ...shape, pixels };
@@ -169,9 +242,17 @@ export async function loadSession(file: Blob, source: Source): Promise<EditorSta
   return { ...newEditor(), calibration: calibration === null ? '' : String(calibration), nextId, selected, polygons };
 }
 
-export function downloadSession(json: string) {
+function sessionByteLimit(version: number) {
+  return version === MASK_VERSION ? MASK_SESSION_MAX_BYTES : SESSION_MAX_BYTES;
+}
+
+export function sessionVersion(editor: EditorState) {
+  return editor.polygons.some(item => 'mask' in item) ? MASK_VERSION : POLYGON_VERSION;
+}
+
+export function downloadSession(json: string, version: number) {
   const link = document.createElement('a');
-  link.download = `microseg-session-v${VERSION}-${crypto.randomUUID()}.json`;
+  link.download = `microseg-session-v${version}-${crypto.randomUUID()}.json`;
   const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
   link.href = url;
   try {

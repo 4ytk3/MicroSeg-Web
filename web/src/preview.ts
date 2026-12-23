@@ -27,15 +27,18 @@ export class PreviewError extends Error {
   }
 }
 
-export async function requestPreview(
+export async function postOriginal(
+  endpoint: '/api/images/preview' | '/api/images/suggest',
   file: File, token: string | null, signal?: AbortSignal, send = fetch,
+  prompt?: string,
 ) {
   if (!token) throw new PreviewError(401);
   if (file.size > MAX_BYTES) throw new PreviewError(413);
 
-  const response = await send('/api/images/preview', {
+  const response = await send(endpoint, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream',
+      ...(prompt === undefined ? {} : { 'X-MicroSeg-Prompt': prompt }) },
     body: file,
     signal,
     redirect: 'error',
@@ -46,6 +49,13 @@ export async function requestPreview(
     throw new PreviewError(response.status, typeof error?.detail === 'string' ? error.detail : '');
   }
 
+  return response;
+}
+
+export async function requestPreview(
+  file: File, token: string | null, signal?: AbortSignal, send = fetch,
+) {
+  const response = await postOriginal('/api/images/preview', file, token, signal, send);
   const depth = response.headers.get('X-Image-Bit-Depth');
   if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'image/png'
       || (depth !== '8' && depth !== '16')) throw new PreviewError(422);

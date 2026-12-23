@@ -1,0 +1,70 @@
+import { useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { MaskRaster, type MaskLayer } from './maskRaster';
+import type { EditorState } from './polygon';
+import type { Preview } from './preview';
+import type { useMaskTools } from './useMaskTools';
+
+type Props = {
+  image: Preview;
+  style: CSSProperties;
+  scale: number;
+  editor: EditorState;
+  tools: ReturnType<typeof useMaskTools>;
+};
+
+const colors = {
+  proposal: [255, 180, 55, 160],
+  selected: [80, 255, 200, 155],
+  selectedExcluded: [210, 210, 210, 135],
+  included: [40, 206, 168, 110],
+  excluded: [185, 185, 185, 85],
+} as const;
+
+export function MaskOverlay({ image: { width, height }, style, scale, editor, tools }: Props) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
+  const { polygons, overlay, selected } = editor;
+  const { points, box, cursor, tool, candidates, candidate, show, stroke } = tools;
+  const proposal = show ? candidates[candidate] : undefined;
+  const brushing = tool === 'addPixel' || tool === 'removePixel';
+  const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item)) || (brushing && tools.selected));
+
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node) {
+      raster.current = null;
+      return;
+    }
+    if (raster.current?.canvas !== node) {
+      const context = node.getContext('2d');
+      if (!context) return;
+      raster.current = { canvas: node, renderer: new MaskRaster(context, width, height) };
+    }
+    const layers: MaskLayer[] = [];
+    if (proposal) layers.push({ mask: proposal, color: colors.proposal });
+    if ((overlay || brushing) && tools.selected) {
+      layers.push({ mask: stroke?.target === tools.selected ? stroke.mask : tools.selected.mask,
+        color: tools.selected.excluded ? colors.selectedExcluded : colors.selected });
+    }
+    if (overlay) {
+      for (let i = polygons.length - 1; i >= 0; i--) {
+        const item = polygons[i];
+        if ('mask' in item && item.id !== selected) {
+          layers.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
+        }
+      }
+    }
+    raster.current.renderer.render(layers);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hasMasks]);
+
+  return <>
+    {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}
+    {(points.length > 0 || box || (cursor && tool)) &&
+      <svg aria-hidden="true" className="mask-guides" style={style} viewBox={`0 0 ${width} ${height}`}>
+        {box && <rect className="prompt-box" x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]} />}
+        {points.map(([x, y, label], i) => <circle key={i} className={label ? 'prompt-positive' : 'prompt-negative'}
+          cx={x + .5} cy={y + .5} r={4 / scale} />)}
+        {cursor && tool && <rect className="mask-cursor" x={cursor.x} y={cursor.y} width={1} height={1} />}
+      </svg>}
+  </>;
+}

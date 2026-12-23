@@ -1,4 +1,4 @@
-import type { Polygon } from './polygon';
+import type { Annotation } from './polygon';
 
 const CSV_HEADER = 'schema_version,polygon_id,pixel_count,pixel_area_unit,calibrated_area,calibrated_area_unit,scale_nm_per_px';
 const CSV_VERSION = 1;
@@ -11,7 +11,7 @@ export function calibratedArea(pixels: number, scale: number | null): number | n
   return Number.isFinite(area) && (area > 0 || pixels === 0) ? area : null;
 }
 
-export function polygonCsv(polygons: Pick<Polygon, 'id' | 'pixels' | 'excluded'>[], scale: number | null): string {
+export function polygonCsv(polygons: Pick<Annotation, 'id' | 'pixels' | 'excluded'>[], scale: number | null): string {
   const rows = [CSV_HEADER];
   for (const { id, pixels, excluded } of polygons) {
     if (excluded) continue;
