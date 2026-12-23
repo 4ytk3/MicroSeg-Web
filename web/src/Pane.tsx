@@ -16,6 +16,7 @@ type Props = {
   activate: () => void;
   open: () => void;
   update: (change: (view: Transform) => Transform) => void;
+  vertexActivity: (active: boolean) => void;
   changeEditor: (change: (editor: EditorState) => EditorState) => void;
 };
 
@@ -34,10 +35,13 @@ function pointString(points: Point[]) {
   return points.map(({ x, y }) => `${x},${y}`).join(' ');
 }
 
-export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor }: Props) {
+export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor, vertexActivity }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
+  const finishVertexOnUnmount = useRef(() => {
+    if (drag.current?.kind === 'vertex') vertexActivity(false);
+  });
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [cursor, setCursor] = useState<Point | null>(null);
   const [preview, setPreview] = useState<{ id: number; points: Point[]; pixels: number | null } | null>(null);
@@ -61,6 +65,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       node.focus({ preventScroll: true });
     }
   });
+
+  useLayoutEffect(() => finishVertexOnUnmount.current, []);
 
   useEffect(() => {
     const node = viewport.current!;
@@ -132,7 +138,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   }
 
   function commit() {
-    if (!draft || !image) return;
+    if (!draft || !image || editor.nextId >= Number.MAX_SAFE_INTEGER) return;
     const pixels = measurePolygon(draft, image.width, image.height);
     setInvalid(pixels === null);
     if (pixels === null) return;
@@ -160,7 +166,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   }
 
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (!scale || event.button !== 0 || !event.isPrimary) return;
+    if (!scale || event.button !== 0 || !event.isPrimary || drag.current) return;
     activate();
     event.currentTarget.focus({ preventScroll: true });
     setInvalid(false);
@@ -169,6 +175,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const outline = target.getAttribute('data-outline');
     event.currentTarget.setPointerCapture(event.pointerId);
     if (selected && vertex !== null) {
+      vertexActivity(true);
       const index = Number(vertex);
       const point = sourcePoint(event.clientX, event.clientY);
       drag.current = { kind: 'vertex', pointer: event.pointerId, polygon: selected, index,
@@ -199,6 +206,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     drag.current = null;
     setPreview(null);
     if (previous.kind === 'vertex') {
+      vertexActivity(false);
       applyVertex(previous.polygon, previous.index, draggedPoint(event, previous));
       return;
     }
@@ -216,6 +224,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function abortPointer(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.pointer !== event.pointerId) return;
+    if (drag.current.kind === 'vertex') vertexActivity(false);
     drag.current = null;
     setPreview(null);
   }
@@ -237,6 +246,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const step = event.shiftKey ? 10 : 1;
     if (drag.current?.kind === 'vertex' && event.key === 'Escape') {
       const pointer = drag.current.pointer;
+      vertexActivity(false);
       drag.current = null;
       setPreview(null);
       event.currentTarget.releasePointerCapture(pointer);
@@ -284,7 +294,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
         {draft ? <>
           <button onClick={commit}>{t.commit}</button>
           <button onClick={cancel}>{t.cancel}</button>
-        </> : <button onClick={begin}>{t.newPolygon}</button>}
+        </> : <button disabled={editor.nextId >= Number.MAX_SAFE_INTEGER} onClick={begin}>{t.newPolygon}</button>}
+        {editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="drawing-help">{t.polygonIdLimit}</p>}
         <button disabled={!!draft || !editor.past.length} onClick={() => history(false)}>{t.undo}</button>
         <button disabled={!!draft || !editor.future.length} onClick={() => history(true)}>{t.redo}</button>
         <button disabled={!!draft} aria-pressed={editor.overlay}

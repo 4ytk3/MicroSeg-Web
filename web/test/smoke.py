@@ -1,5 +1,7 @@
 """Exercise the built viewer with synthetic PNGs and a same-origin route mock."""
 
+import hashlib
+import json
 import mimetypes
 import os
 from pathlib import Path
@@ -29,7 +31,12 @@ def run():
     requests = []
     source_a = png(160, 120, b"\x35\x35", depth=16, color_type=0)
     source_b = png(96, 144, b"\x80\x90\xa0")
-    fixtures = {source_a: (png(160, 120, b"\x35", color_type=0), "16"), source_b: (source_b, "8")}
+    same_size = png(160, 120, b"\x40\x50\x60")
+    fixtures = {
+        source_a: (png(160, 120, b"\x35", color_type=0), "16"),
+        source_b: (source_b, "8"),
+        same_size: (same_size, "8"),
+    }
 
     def fulfill(route):
         request = route.request
@@ -347,6 +354,7 @@ def run():
         expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
         expect(b.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
         expect(b.locator(".zoom-value")).to_have_text("125%")
+        page.once("dialog", lambda dialog: dialog.accept())
         choose(page.get_by_role("button", name="Replace image"), "replacement.png", source_a)
         expect(b.get_by_role("img")).to_have_attribute("alt", "replacement.png")
         expect(b.get_by_role("img")).to_have_js_property("naturalWidth", 160)
@@ -366,7 +374,211 @@ def run():
         expect(japanese_a.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
         expect(japanese_a.get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
-        assert requests == [source_a, source_b, b"invalid", b"invalid", source_a]
+        save_ja = page.get_by_role("button", name="セッションを保存", exact=True)
+        load_ja = page.get_by_role("button", name="セッションを読み込む", exact=True)
+        expect(save_ja).to_be_visible()
+        expect(load_ja).to_be_visible()
+        page.get_by_role("button", name="EN", exact=True).click()
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.get_by_role("button", name="Field A", exact=True).click()
+        save = page.get_by_role("button", name="Save session", exact=True)
+        load = page.get_by_role("button", name="Load session", exact=True)
+        select(a, 1).click()
+        save_names = []
+        for _ in range(2):
+            with page.expect_download() as download:
+                save.click()
+            save_names.append(download.value.suggested_filename)
+            sidecar = download.value.path().read_bytes()
+        assert save_names[0] != save_names[1]
+        assert all(name.startswith("microseg-session-v1-") and name.endswith(".json") for name in save_names)
+        payload = json.loads(sidecar)
+        assert payload["image"]["sha256"] == hashlib.sha256(source_a).hexdigest()
+        assert b"synthetic-a.png" not in sidecar and TOKEN.encode() not in sidecar
+
+        def load_json(body):
+            with page.expect_file_chooser() as chooser:
+                load.click()
+            chooser.value.set_files({"name": "session.json", "mimeType": "application/json", "buffer": body})
+
+        # Chromium denies downloads in this context. The application can only
+        # observe that it requested the download.
+        blocked = browser.new_context(accept_downloads=False)
+        blocked.route("**/*", fulfill)
+        blocked_page = blocked.new_page()
+        blocked_page.set_default_timeout(5000)
+        blocked_page.goto(f"{ORIGIN}/#token={TOKEN}")
+        blocked_page.get_by_role("button", name="EN", exact=True).click()
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Open image", exact=True).click()
+        chooser.value.set_files({"name": "blocked-original.png", "mimeType": "image/png", "buffer": source_a})
+        blocked_calibration = blocked_page.get_by_role("textbox", name="Calibration (nm/px)")
+        blocked_calibration.fill("11")
+        with blocked_page.expect_download() as canceled:
+            blocked_page.get_by_role("button", name="Save session", exact=True).click()
+        assert canceled.value.failure() is not None
+        assert blocked_page.evaluate("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))") is False
+        expect(blocked_page.get_by_role("status")).to_have_text("Session download requested.")
+        blocked_page.get_by_role("button", name="JA", exact=True).click()
+        expect(blocked_page.get_by_role("status")).to_have_text("セッションのダウンロードを要求しました。")
+        blocked_page.get_by_role("button", name="EN", exact=True).click()
+
+        blocked_page.once("dialog", lambda dialog: dialog.dismiss())
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Load session", exact=True).click()
+        chooser.value.set_files({"name": "session.json", "mimeType": "application/json", "buffer": sidecar})
+        expect(blocked_page.get_by_role("status")).to_have_text("Session load canceled.")
+        expect(blocked_calibration).to_have_value("11")
+
+        blocked_page.once("dialog", lambda dialog: dialog.dismiss())
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Replace image", exact=True).click()
+        chooser.value.set_files({"name": "blocked-replacement.png", "mimeType": "image/png", "buffer": same_size})
+        expect(blocked_page.get_by_role("status")).to_have_text("Image replacement canceled.")
+        expect(blocked_calibration).to_have_value("11")
+        expect(blocked_page.get_by_role("img")).to_have_attribute("alt", "blocked-original.png")
+        blocked.close()
+
+        unload_dialogs = []
+
+        def accept_reload(dialog):
+            unload_dialogs.append(dialog.type)
+            dialog.accept()
+
+        page.once("dialog", accept_reload)
+        page.reload()
+        assert unload_dialogs == ["beforeunload"]
+        page.get_by_role("button", name="EN", exact=True).click()
+        choose(a.get_by_role("button", name="Open image"), "renamed-original.png", source_a)
+        load_json(sidecar)
+        expect(page.get_by_role("status")).to_have_text("Session loaded.")
+        expect(calibration_a).to_have_value("2")
+        expect(select(a, 1)).to_have_attribute("aria-pressed", "true")
+        expect(first_row.get_by_role("button", name="Exclude")).to_have_attribute("aria-pressed", "true")
+        expect(a.locator(".polygon-line").first).to_have_attribute("points", "4,3 14,3 17,9 4,9")
+        expect(a.get_by_text("280 nm²", exact=True)).to_be_visible()
+        expect(select(a, 3)).to_be_visible()
+        expect(a.get_by_role("button", name="Undo", exact=True)).to_be_disabled()
+
+        draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
+        save.click()
+        expect(page.get_by_role("alert")).to_contain_text("Finish or cancel")
+        load_json(b"{")
+        expect(page.get_by_role("alert")).to_contain_text("invalid")
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        load_json(sidecar)
+        expect(page.get_by_role("status")).to_have_text("Session load canceled.")
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
+        page.once("dialog", lambda dialog: dialog.accept())
+        load_json(sidecar)
+        expect(page.get_by_role("status")).to_have_text("Session loaded.")
+        expect(a.locator(".polygon-draft")).to_have_count(0)
+        draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
+        a.get_by_role("button", name="Commit polygon").click()
+        expect(select(a, 4)).to_have_attribute("aria-pressed", "true")
+
+        # Hold the existing Web Crypto call to control the order of real UI events.
+        def hold_digest():
+            page.evaluate("""() => {
+                const digest = crypto.subtle.digest;
+                crypto.subtle.digest = function (...args) {
+                    crypto.subtle.digest = digest;
+                    return new Promise(resolve => {
+                        window.releaseSessionDigest = () => {
+                            delete window.releaseSessionDigest;
+                            resolve(digest.apply(this, args));
+                        };
+                    });
+                };
+            }""")
+
+        def wait_for_digest():
+            page.wait_for_function("typeof window.releaseSessionDigest === 'function'")
+
+        def release_digest():
+            page.evaluate("window.releaseSessionDigest()")
+
+        conflict = page.get_by_text("The field, image, or edits changed. The session operation was canceled.", exact=True)
+        hold_digest()
+        load_json(sidecar)
+        wait_for_digest()
+        calibration_a.fill("8")
+        release_digest()
+        expect(conflict).to_be_visible()
+        expect(calibration_a).to_have_value("8")
+        expect(select(a, 4)).to_be_visible()
+
+        downloads = []
+        page.on("download", lambda event: downloads.append(event.suggested_filename))
+        hold_digest()
+        save.click()
+        wait_for_digest()
+        calibration_a.fill("9")
+        release_digest()
+        expect(conflict).to_be_visible()
+        assert downloads == []
+
+        hold_digest()
+        load_json(sidecar)
+        wait_for_digest()
+        page.get_by_role("button", name="Field B", exact=True).click()
+        page.get_by_role("button", name="Field A", exact=True).click()
+        release_digest()
+        expect(conflict).to_be_visible()
+        expect(calibration_a).to_have_value("9")
+
+        with page.expect_file_chooser() as canceled_chooser:
+            load.click()
+        canceled_chooser.value.element.dispatch_event("cancel")
+        expect(load).to_be_enabled()
+
+        page.evaluate("""() => {
+            const decode = HTMLImageElement.prototype.decode;
+            HTMLImageElement.prototype.decode = function () {
+                HTMLImageElement.prototype.decode = decode;
+                return new Promise(resolve => {
+                    window.releasePreview = () => {
+                        delete window.releasePreview;
+                        resolve(decode.call(this));
+                    };
+                });
+            };
+        }""")
+        choose(page.get_by_role("button", name="Replace image"), "stale-replacement.png", same_size)
+        page.wait_for_function("typeof window.releasePreview === 'function'")
+        draw(a, [(40, 40), (50, 40), (50, 46)])
+        page.evaluate("window.releasePreview()")
+        expect(page.get_by_text("The image or edits changed. Image replacement was canceled.", exact=True)).to_be_visible()
+        expect(a.get_by_role("img")).to_have_attribute("alt", "renamed-original.png")
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(3)
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        choose(page.get_by_role("button", name="Replace image"), "canceled.png", same_size)
+        expect(page.get_by_text("Image replacement canceled.", exact=True)).to_be_visible()
+        expect(a.get_by_role("img")).to_have_attribute("alt", "renamed-original.png")
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(3)
+        a.get_by_role("button", name="Cancel", exact=True).click()
+
+        hold_digest()
+        load_json(sidecar)
+        wait_for_digest()
+        page.once("dialog", lambda dialog: dialog.accept())
+        choose(page.get_by_role("button", name="Replace image"), "same-size.png", same_size)
+        expect(a.get_by_role("img")).to_have_attribute("alt", "same-size.png")
+        release_digest()
+        expect(conflict).to_be_visible()
+        expect(select(a, 1)).to_have_count(0)
+        calibration_a.fill("7")
+        load_json(sidecar)
+        expect(page.get_by_role("alert")).to_contain_text("different original image")
+        expect(calibration_a).to_have_value("7")
+        assert page.evaluate("localStorage.length") == 0
+        assert page.evaluate("sessionStorage.length") == 1
+        assert requests == [
+            source_a, source_b, b"invalid", b"invalid", source_a,
+            source_a, same_size, source_a, same_size, same_size, same_size,
+        ]
         assert not errors, errors
         browser.close()
     print("Viewer browser smoke passed")
