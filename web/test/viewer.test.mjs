@@ -75,3 +75,40 @@ test('fit-relative pan and cursor zoom retain their geometry at another fit scal
   assert.deepEqual(zoomAt(panned, 2, 25, -12.5, 0.25), { zoom: 2, x: 100, y: -50 });
   assert.equal(zoomAt(FIT, 100, 0, 0, 1).zoom, 16);
 });
+
+const polygonModule = () => import('../src/polygon.ts');
+const points = (...pairs) => pairs.map(([x, y]) => ({ x, y }));
+const rectangle = points([4, 3], [14, 3], [14, 9], [4, 9]);
+
+test('pixel-center raster counts in source coordinates, including centers on an edge', async () => {
+  const { measurePolygon } = await polygonModule();
+  assert.equal(measurePolygon(rectangle, 20, 12), 60);
+  assert.equal(measurePolygon([...rectangle].reverse(), 20, 12), 60);
+  assert.equal(measurePolygon(points([0, 0], [1, 0], [1, 100]), 1, 100), 50);
+  assert.equal(measurePolygon(points([0, 0], [4, 0], [0, 4]), 4, 4), 10);
+  assert.equal(measurePolygon(points([0, 0], [4, 0], [4, 4], [2, 2], [0, 4]), 4, 4), 14);
+});
+
+test('polygon validation rejects crossing, touching, backtracking and degenerate paths', async () => {
+  const { measurePolygon } = await polygonModule();
+  for (const invalid of [
+    points([0, 0], [4, 4], [0, 4], [4, 0], [5, 2]),
+    points([0, 0], [4, 0], [4, 4], [2, 0], [0, 4]),
+    points([0, 0], [4, 0], [2, 0], [4, 4], [0, 4]),
+    points([0, 0], [1, 0], [2, 0]),
+    points([0, 0], [4, 0], [4, 0], [0, 4]),
+    points([0, 0], [5, 0], [0, 4]),
+    points([0, 0], [1.5, 0], [0, 4]),
+  ]) assert.equal(measurePolygon(invalid, 4, 4), null);
+  assert.equal(measurePolygon(points([0, 0], [2, 0], [4, 0], [4, 4], [0, 4]), 4, 4), 16);
+});
+
+test('calibration distinguishes unset, invalid and positive finite values', async () => {
+  const { parseCalibration } = await polygonModule();
+  assert.equal(parseCalibration(''), null);
+  assert.equal(parseCalibration('2'), 2);
+  assert.equal(parseCalibration(' .5e-2 '), 0.005);
+  for (const value of ['0', '-1', 'NaN', 'Infinity', '1e309', '2 px', '0x10']) {
+    assert.ok(Number.isNaN(parseCalibration(value)));
+  }
+});

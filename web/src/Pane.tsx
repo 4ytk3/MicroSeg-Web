@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { Copy } from './copy';
+import { PolygonMeasurements } from './PolygonMeasurements';
+import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
 import type { Preview } from './preview';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
 
@@ -8,17 +10,57 @@ type Props = {
   active: boolean;
   image?: Preview;
   view: Transform;
+  editor: EditorState;
   t: Copy;
+  lang: string;
   activate: () => void;
   open: () => void;
   update: (change: (view: Transform) => Transform) => void;
+  changeEditor: (change: (editor: EditorState) => EditorState) => void;
 };
 
-export function Pane({ id, active, image, view, t, activate, open, update }: Props) {
+type Drag = { pointer: number } & (
+  { kind: 'pan'; x: number; y: number; moved: boolean; outline: number | null }
+  | { kind: 'vertex'; polygon: Polygon; index: number; offsetX: number; offsetY: number }
+);
+
+const arrows: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+const vertexRadius = 5;
+const vertexFocusInset = vertexRadius + 2;
+
+function pointString(points: Point[]) {
+  return points.map(({ x, y }) => `${x},${y}`).join(' ');
+}
+
+export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointer: number; x: number; y: number } | null>(null);
+  const imageNode = useRef<HTMLImageElement>(null);
+  const drag = useRef<Drag | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const [preview, setPreview] = useState<{ id: number; points: Point[]; pixels: number | null } | null>(null);
+  const [invalid, setInvalid] = useState(false);
   const scale = image ? fitScale(size.width, size.height, image.width, image.height) : 0;
+  const draft = editor.draft;
+  const selected = editor.polygons.find(polygon => polygon.id === editor.selected);
+  const renderedScale = scale * view.zoom;
+  const imageStyle = image && {
+    width: image.width * renderedScale, height: image.height * renderedScale,
+    transform: `translate(calc(-50% + ${view.x * scale}px), calc(-50% + ${view.y * scale}px))`,
+  };
+  const visiblePolygons = editor.polygons.map(polygon =>
+    preview?.id === polygon.id && preview.pixels !== null
+      ? { ...polygon, pixels: preview.pixels } : polygon);
+
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    const focused = document.activeElement;
+    if (node?.contains(focused) && focused?.matches('[data-vertex][tabindex="-1"]')) {
+      node.focus({ preventScroll: true });
+    }
+  });
 
   useEffect(() => {
     const node = viewport.current!;
@@ -43,20 +85,139 @@ export function Pane({ id, active, image, view, t, activate, open, update }: Pro
     return () => node.removeEventListener('wheel', wheel);
   }, [activate, scale, update]);
 
+  function boundedPoint(x: number, y: number): Point {
+    return {
+      x: Math.max(0, Math.min(image!.width, Math.round(x))),
+      y: Math.max(0, Math.min(image!.height, Math.round(y))),
+    };
+  }
+
+  function vertexInView(point: Point) {
+    if (!image || !renderedScale) return false;
+    const x = size.width / 2 + view.x * scale + (point.x - image.width / 2) * renderedScale;
+    const y = size.height / 2 + view.y * scale + (point.y - image.height / 2) * renderedScale;
+    return x >= vertexFocusInset && x <= size.width - vertexFocusInset
+      && y >= vertexFocusInset && y <= size.height - vertexFocusInset;
+  }
+
+  function sourcePoint(clientX: number, clientY: number): Point {
+    const rect = imageNode.current!.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left) * image!.width / rect.width,
+      y: (clientY - rect.top) * image!.height / rect.height,
+    };
+  }
+
+  function draggedPoint(event: PointerEvent<HTMLDivElement>, vertex: Extract<Drag, { kind: 'vertex' }>) {
+    const point = sourcePoint(event.clientX, event.clientY);
+    return boundedPoint(point.x - vertex.offsetX, point.y - vertex.offsetY);
+  }
+
+  function addPoint(point: Point) {
+    setInvalid(false);
+    changeEditor(old => old.draft ? { ...old, draft: [...old.draft, point] } : old);
+  }
+
+  function begin() {
+    setInvalid(false);
+    setCursor(boundedPoint(image!.width / 2, image!.height / 2));
+    changeEditor(old => ({ ...old, draft: [], overlay: true }));
+    viewport.current?.focus({ preventScroll: true });
+  }
+
+  function cancel() {
+    setInvalid(false);
+    setCursor(null);
+    changeEditor(old => ({ ...old, draft: null }));
+  }
+
+  function commit() {
+    if (!draft || !image) return;
+    const pixels = measurePolygon(draft, image.width, image.height);
+    setInvalid(pixels === null);
+    if (pixels === null) return;
+    setCursor(null);
+    changeEditor(old => {
+      const polygon = { id: old.nextId, points: draft, pixels, excluded: false };
+      return { ...editPolygons(old, [...old.polygons, polygon], polygon.id), draft: null, nextId: old.nextId + 1 };
+    });
+    viewport.current?.focus({ preventScroll: true });
+  }
+
+  function vertexEdit(polygon: Polygon, index: number, point: Point) {
+    const points = polygon.points.map((old, i) => i === index ? point : old);
+    return { id: polygon.id, points, pixels: measurePolygon(points, image!.width, image!.height) };
+  }
+
+  function applyVertex(polygon: Polygon, index: number, point: Point) {
+    const original = polygon.points[index];
+    if (original.x === point.x && original.y === point.y) return;
+    const { points, pixels } = vertexEdit(polygon, index, point);
+    setInvalid(pixels === null);
+    if (pixels === null) return;
+    changeEditor(old => editPolygons(old, old.polygons.map(item =>
+      item.id === polygon.id ? { ...item, points, pixels } : item), polygon.id));
+  }
+
   function start(event: PointerEvent<HTMLDivElement>) {
     if (!scale || event.button !== 0 || !event.isPrimary) return;
     activate();
+    event.currentTarget.focus({ preventScroll: true });
+    setInvalid(false);
+    const target = event.target as Element;
+    const vertex = target.getAttribute('data-vertex');
+    const outline = target.getAttribute('data-outline');
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+    if (selected && vertex !== null) {
+      const index = Number(vertex);
+      const point = sourcePoint(event.clientX, event.clientY);
+      drag.current = { kind: 'vertex', pointer: event.pointerId, polygon: selected, index,
+        offsetX: point.x - selected.points[index].x, offsetY: point.y - selected.points[index].y };
+    } else {
+      drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+        outline: outline === null ? null : Number(outline) };
+    }
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
     const previous = drag.current;
     if (!scale || previous?.pointer !== event.pointerId) return;
+    if (previous.kind === 'vertex') {
+      setPreview(vertexEdit(previous.polygon, previous.index, draggedPoint(event, previous)));
+      return;
+    }
     const dx = event.clientX - previous.x;
     const dy = event.clientY - previous.y;
-    drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+    if ((draft || previous.outline !== null) && !previous.moved && Math.hypot(dx, dy) <= 3) return;
+    drag.current = { ...previous, x: event.clientX, y: event.clientY, moved: true };
     update(old => pan(old, dx, dy, scale));
+  }
+
+  function end(event: PointerEvent<HTMLDivElement>) {
+    const previous = drag.current;
+    if (previous?.pointer !== event.pointerId) return;
+    drag.current = null;
+    setPreview(null);
+    if (previous.kind === 'vertex') {
+      applyVertex(previous.polygon, previous.index, draggedPoint(event, previous));
+      return;
+    }
+    if (previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 3) return;
+    if (previous.outline !== null) changeEditor(old => ({ ...old, selected: previous.outline }));
+    else if (draft) {
+      const { x, y } = sourcePoint(event.clientX, event.clientY);
+      const tolerance = 0.5 / renderedScale;
+      if (x < -tolerance || y < -tolerance || x > image!.width + tolerance || y > image!.height + tolerance) return;
+      const point = boundedPoint(x, y);
+      setCursor(point);
+      addPoint(point);
+    }
+  }
+
+  function abortPointer(event: PointerEvent<HTMLDivElement>) {
+    if (drag.current?.pointer !== event.pointerId) return;
+    drag.current = null;
+    setPreview(null);
   }
 
   function zoom(factor: number) {
@@ -72,13 +233,25 @@ export function Pane({ id, active, image, view, t, activate, open, update }: Pro
 
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
-    const arrows: Record<string, [number, number]> = {
-      ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24],
-    };
     const delta = arrows[event.key];
-    if (delta) {
+    const step = event.shiftKey ? 10 : 1;
+    if (drag.current?.kind === 'vertex' && event.key === 'Escape') {
+      const pointer = drag.current.pointer;
+      drag.current = null;
+      setPreview(null);
+      event.currentTarget.releasePointerCapture(pointer);
+    } else if (draft && event.key === 'Enter') commit();
+    else if (draft && event.key === 'Escape') cancel();
+    else if (draft && event.key === 'Backspace') {
+      setInvalid(false);
+      changeEditor(old => old.draft ? { ...old, draft: old.draft.slice(0, -1) } : old);
+    } else if (draft && (delta || event.key === ' ')) {
+      const point = cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2);
+      if (delta) setCursor(boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step));
+      else addPoint(point);
+    } else if (delta) {
       activate();
-      update(old => pan(old, ...delta, scale));
+      update(old => pan(old, delta[0] * 24, delta[1] * 24, scale));
     } else if (event.key === '+' || event.key === '=') zoom(1.25);
     else if (event.key === '-') zoom(0.8);
     else if (event.key === '0') reset();
@@ -86,23 +259,82 @@ export function Pane({ id, active, image, view, t, activate, open, update }: Pro
     event.preventDefault();
   }
 
+  function history(redo: boolean) {
+    setInvalid(false);
+    changeEditor(old => stepHistory(old, redo));
+  }
+
+  function historyKey(event: KeyboardEvent<HTMLElement>) {
+    if (event.target instanceof HTMLInputElement || drag.current || draft || event.altKey
+      || (!event.ctrlKey && !event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    event.preventDefault();
+    history(key === 'y' || event.shiftKey);
+  }
+
   return (
-    <section className="pane" aria-labelledby={`pane-${id}`} data-active={active} onClick={activate}>
+    <section className="pane" aria-labelledby={`pane-${id}`} data-active={active} onClick={activate} onKeyDown={historyKey}>
       <div className="pane-head">
         <h2 id={`pane-${id}`}>{t.field} {id}</h2>
         {image && <span className="filename" title={image.file.name}>{image.file.name}</span>}
         {active && <span className="active-label"><span aria-hidden="true">✓</span>{t.selected}</span>}
       </div>
-      <div className="viewport" ref={viewport} data-loaded={!!image}
+      {image && <div className="editor-tools" role="group" aria-label={t.polygons}>
+        {draft ? <>
+          <button onClick={commit}>{t.commit}</button>
+          <button onClick={cancel}>{t.cancel}</button>
+        </> : <button onClick={begin}>{t.newPolygon}</button>}
+        <button disabled={!!draft || !editor.past.length} onClick={() => history(false)}>{t.undo}</button>
+        <button disabled={!!draft || !editor.future.length} onClick={() => history(true)}>{t.redo}</button>
+        <button disabled={!!draft} aria-pressed={editor.overlay}
+          onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))}>{t.overlay}</button>
+        {draft && <p id={`drawing-${id}`} className="drawing-help">{t.drawing}</p>}
+      </div>}
+      <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
         aria-label={image ? `${t.field} ${id} · ${t.keyboard}` : undefined}
+        aria-describedby={draft ? `drawing-${id}` : undefined}
         onKeyDown={keydown} onPointerDown={start} onPointerMove={move}
-        onLostPointerCapture={() => { drag.current = null; }}>
+        onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
         {image ? (
-          <img draggable={false} src={image.url} alt={image.file.name}
-            style={{ width: image.width * scale * view.zoom, height: image.height * scale * view.zoom,
-              transform: `translate(calc(-50% + ${view.x * scale}px), calc(-50% + ${view.y * scale}px))` }} />
+          <>
+            <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
+            {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle}
+              role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
+              viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
+              {editor.polygons.map(polygon => <g key={polygon.id}
+                aria-hidden="true"
+                data-selected={polygon === selected && !draft} data-excluded={polygon.excluded}
+                data-invalid={preview?.id === polygon.id && preview.pixels === null}>
+                <polygon className="polygon-line" points={pointString(preview?.id === polygon.id ? preview.points : polygon.points)} />
+                {!draft && <polygon className="polygon-hit" data-outline={polygon.id} points={pointString(polygon.points)} />}
+              </g>)}
+              {selected && !draft && (preview?.points ?? selected.points).map((point, index) => {
+                const inView = vertexInView(point);
+                return <circle key={index} className="vertex" data-vertex={index}
+                  cx={point.x} cy={point.y} r={vertexRadius / renderedScale}
+                  role="button" tabIndex={active && inView ? 0 : -1} aria-hidden={!inView || undefined}
+                  aria-label={`${t.vertex} ${index + 1}`}
+                  aria-description={t.vertexKeys} onKeyDown={event => {
+                    const delta = arrows[event.key];
+                    if (!delta || event.ctrlKey || event.metaKey || event.altKey) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!active || !inView || drag.current) return;
+                    const step = event.shiftKey ? 10 : 1;
+                    const next = boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step);
+                    if (vertexInView(next)) applyVertex(selected, index, next);
+                  }} />;
+              })}
+              {draft && <g className="polygon-draft" aria-hidden="true">
+                <polyline points={pointString(draft)} />
+                {draft.map(({ x, y }, index) => <circle key={index} cx={x} cy={y} r={3 / renderedScale} />)}
+                {cursor && <circle className="draw-cursor" cx={cursor.x} cy={cursor.y} r={6 / renderedScale} />}
+              </g>}
+            </svg>}
+          </>
         ) : (
           <div className="empty">
             <svg className="empty-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -123,6 +355,9 @@ export function Pane({ id, active, image, view, t, activate, open, update }: Pro
           <button onClick={reset}>{t.fit}</button>
         </div>
       </div>}
+      {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
+      {image && <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
+        polygons={visiblePolygons} change={changeEditor} />}
     </section>
   );
 }
