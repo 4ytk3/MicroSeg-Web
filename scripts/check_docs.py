@@ -11,7 +11,10 @@ ADR_SECTIONS = ("背景", "決定案", "代替案", "影響", "受入・見直�
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 BACKTICKS = re.compile(r"`+")
-LINK_TITLE = re.compile(r"""[ \t\n]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t\n]*\)""")
+LINK_TITLE = re.compile(
+    r"""[ \t\n]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
+    r"[ \t\n]*\)"
+)
 EXTERNAL = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|/)")
 
 
