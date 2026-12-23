@@ -436,24 +436,27 @@ def run():
         draw(a, [(64, 43)])
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         details = a.locator(".pane-details")
-        assert details.evaluate("""node => {
-            node.scrollTop = node.scrollHeight;
-            return node.scrollTop > 0 && Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
-        }""")
-        client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
-        a.get_by_role("button", name="Commit polygon").click()
         warning = a.get_by_role("alert").filter(has_text="Use at least three points and a simple polygon.")
-        warning_in_scrollport = warning.evaluate("""node => {
-            const port = node.closest('.pane-details');
-            const clip = port.getBoundingClientRect();
-            const rect = node.getBoundingClientRect();
-            const top = clip.top + port.clientTop;
-            const left = clip.left + port.clientLeft;
-            return rect.top >= top && rect.bottom <= top + port.clientHeight &&
-                rect.left >= left && rect.right <= left + port.clientWidth;
-        }""")
-        assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
-        assert (image_geometry(a), image_geometry(b)) == split_geometry
+        scrollport_results = []
+        for _ in range(2):
+            details.hover()
+            bottom = details.evaluate("node => node.scrollHeight - node.clientHeight")
+            assert bottom > 0
+            page.mouse.wheel(0, bottom)
+            expect(details).to_have_js_property("scrollTop", bottom)
+            client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
+            a.get_by_role("button", name="Commit polygon").click()
+            scrollport_results.append(warning.evaluate("""node => {
+                const port = node.closest('.pane-details');
+                const clip = port.getBoundingClientRect();
+                const rect = node.getBoundingClientRect();
+                const top = clip.top + port.clientTop;
+                const left = clip.left + port.clientLeft;
+                return rect.top >= top && rect.bottom <= top + port.clientHeight &&
+                    rect.left >= left && rect.right <= left + port.clientWidth;
+            }"""))
+            assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
+            assert (image_geometry(a), image_geometry(b)) == split_geometry
         a.get_by_role("button", name="Cancel", exact=True).click()
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         page.get_by_role("button", name="Field B").click()
@@ -464,23 +467,32 @@ def run():
         b.get_by_role("button", name="New polygon").click()
         keyboard = b.locator(".viewport")
         b_help = b.get_by_role("button", name="Polygon drawing help")
-        b_help.press("Enter")
-        popover = b.locator(".drawing-popover")
-        expect(popover).to_be_visible()
-        box = popover.bounding_box()
-        image_box = b.get_by_role("img").bounding_box()
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        assert image_box["x"] < x < image_box["x"] + image_box["width"]
-        assert image_box["y"] < y < image_box["y"] + image_box["height"]
-        page.mouse.click(x, y)
-        keyboard.press("Escape")
-        expect(popover).to_be_hidden()
-        expect(keyboard).to_have_attribute("data-drawing", "true")
-        vertices_after_help = b.locator(".polygon-draft circle:not(.draw-cursor)").count()
-        assert (warning_in_scrollport, vertices_after_help) == (True, 0), (
-            f"Warning inside scrollport: {warning_in_scrollport}; vertices after clicking help: {vertices_after_help}"
-        )
         keyboard.press("Space")
+        draft_points = b.locator(".polygon-draft polyline")
+        first_point = draft_points.get_attribute("points")
+        popover = b.locator(".drawing-popover")
+        help_results = []
+        for _ in range(2):
+            b_help.press("Enter")
+            expect(popover).to_be_visible()
+            box = popover.bounding_box()
+            image_box = b.get_by_role("img").bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            assert image_box["x"] < x < image_box["x"] + image_box["width"]
+            assert image_box["y"] < y < image_box["y"] + image_box["height"]
+            page.mouse.click(x, y)
+            focused_in_pane = b.evaluate("pane => pane.contains(document.activeElement)")
+            page.keyboard.press("Escape")
+            closed = popover.is_hidden()
+            help_results.append((focused_in_pane, closed))
+            expect(keyboard).to_have_attribute("data-drawing", "true")
+            expect(draft_points).to_have_attribute("points", first_point)
+            if not closed:
+                b_help.click()
+        assert (scrollport_results, help_results) == ([True, True], [(True, True), (True, True)]), (
+            f"Warning inside scrollport on each attempt: {scrollport_results}; "
+            f"(focus in pane, help closed) on each Escape: {help_results}"
+        )
         keyboard.press("Shift+ArrowRight")
         keyboard.press("Space")
         for _ in range(6):

@@ -214,7 +214,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (!draft || !image || editor.nextId >= Number.MAX_SAFE_INTEGER) return;
     const pixels = measurePolygon(draft, image.width, image.height);
     setInvalid(pixels === null);
-    if (pixels === null) return;
+    if (pixels === null) {
+      if (invalid && details.current) details.current.scrollTop = 0;
+      return;
+    }
     setCursor(null);
     changeEditor(old => {
       const polygon = { id: old.nextId, points: draft, pixels, excluded: false };
@@ -428,7 +431,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
           onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
         <IconButton icon="help" label={t.drawingHelp} aria-expanded={help} aria-controls={`drawing-${id}`}
           onClick={() => setHelp(!help)} />
-        <p id={`drawing-${id}`} className="drawing-popover" hidden={!help}>{t.drawing}</p>
+        <p id={`drawing-${id}`} className="drawing-popover" hidden={!help} onPointerDown={event => {
+          event.preventDefault();
+          viewport.current?.focus({ preventScroll: true });
+        }}>{t.drawing}</p>
       </div>}
       <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft || !!tools.tool}
         tabIndex={image ? 0 : undefined}
