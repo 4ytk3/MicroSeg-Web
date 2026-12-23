@@ -1,0 +1,44 @@
+# 粒子シナリオのローカル検証
+
+リポジトリのルートで実行します。Python 3.12 のセットアップ済み環境と Node.js 22.12 以上を使います。以下の Python 環境へのパスはリポジトリのルートからの相対パスです。モデル用環境では既存の CPU テストに必要な依存関係、画像用環境では API テストに必要な依存関係がそろっていることを確認します。
+
+```sh
+../PER-24-model-env/bin/python -V
+../microseg-design-PER-24/image-env/bin/python -V
+node --version
+```
+
+テストは人工画像、固定候補、一時ディレクトリに生成する小さなモデル重みを使います。セットアップや検証中のダウンロードは行いません。API テストはテスト用の認証値を使い、実行中のサーバーを必要としません。
+
+## 回帰テストの実行
+
+追加シナリオだけを確認する場合は次のコマンドを実行します。
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../PER-24-model-env/bin/python -B -m unittest core.test_particle_scenarios
+node --experimental-strip-types --test web/test/particle-scenarios.test.mjs
+```
+
+既存の CPU モデル・API・Web テストも確認します。
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../PER-24-model-env/bin/python -B -m unittest discover -s core
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../microseg-design-PER-24/image-env/bin/python -B -m unittest discover -s api/tests
+node --experimental-strip-types --test web/test/*.test.mjs
+python3.12 -B -m unittest discover -s tests
+```
+
+## シナリオと合格条件
+
+| シナリオ | 照合する結果 |
+| --- | --- |
+| 接触する2粒子 | 結合した予測1件を結合として数える。大きい粒子との IoU は 4/7、小さい粒子は未検出、粒子数誤差は −1。 |
+| 密集する3粒子 | 1粒子を分割した予測から過分割1件、余剰1件を数える。分割片との IoU は 2/3、粒子数誤差は +1。 |
+| 低コントラスト | 背景に対する輝度差を2階調に固定する。点・矩形それぞれで、同じ画像と同じ初期プロンプトを2構成に渡す。後続候補に正解マスクがあっても、先頭が空なら初回 IoU は 0。後続候補を選んだ後の最終 IoU は 1。 |
+| セッションと書き出し | ポリゴンのみの v1 を復元し、ポリゴンとブラシ編集済みマスクを含む v2 を保存・復元する。PNG 用 Canvas に渡す元画像サイズの全 RGBA 画素と、除外行・校正値・改行を含む CSV 全文を照合する。Canvas はテスト用の代替で、実ブラウザーの PNG 圧縮はこの Node テストの対象外。 |
+
+## 評価 CLI の用途
+
+[粒子評価 CLI](particle-evaluation-cli.md) は採点用のマスクと観測を含む JSON を集計します。画像ファイルの読込や推論は行いません。合成入力には `evidence: "synthetic"` を指定します。成功時は終了コード 0 で `evidence: "synthetic"`、`decision: "deferred"` を含む JSON を標準出力に返します。同じ入力で `evidence: "real"` を指定すると終了コード 2 で拒否し、標準出力は空です。
+
+実画像での比較を準備する場合は、[SEM・TEM 粒子の推論評価手順](inference-evaluation.md)に沿って、利用許諾、画像・注釈の版と分割、参照マスク、比較対象のモデルと初期プロンプト、計測条件を先に確定します。採用判断には実画像と実機での測定が必要です。合成回帰の結果は座標・候補順・集計・保存形式の検証として記録します。
