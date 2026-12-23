@@ -2,7 +2,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest.mock import patch
+
+from scripts.check_docs import check_file
 
 CHECKER = Path(__file__).resolve().parents[1] / "scripts/check_docs.py"
 SECTIONS = ("背景", "決定案", "代替案", "影響", "受入・見直し条件")
@@ -40,6 +43,13 @@ class DocsChecks(unittest.TestCase):
         self.check(0)
         self.write("docs/broken.md", "[missing](no.md#section)\n")
         self.assertIn("docs/broken.md:1", self.check(1))
+
+    def test_windows_relative_path_in_diagnostic(self):
+        self.write("docs/broken.md", "[missing](no.md)\n")
+        path = self.root / "docs" / "broken.md"
+        with patch.object(Path, "relative_to", return_value=PureWindowsPath("docs/broken.md")):
+            errors = list(check_file(self.root, path))
+        self.assertEqual(errors, ["docs/broken.md:1: missing relative link target 'no.md'"])
 
     def test_nested_parentheses_destination(self):
         self.write("target(a(b)).md", "")
