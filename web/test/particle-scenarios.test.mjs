@@ -47,7 +47,9 @@ function capturePngInput(t) {
           for (let i = 0; i < frame.length; i += 4) frame.fill(0, i, i + 3);
           const stride = this.width;
           return {
+            fillStyle: '#000',
             fillRect(x, y, w, h) {
+              assert.equal(this.fillStyle, '#fff', 'polygon fill must be white on the black canvas');
               for (let row = y; row < y + h; row++) {
                 frame.fill(255, (row * stride + x) * 4, (row * stride + x + w) * 4);
               }

@@ -1,10 +1,9 @@
 # 粒子シナリオのローカル検証
 
-リポジトリのルートで実行します。Python 3.12 のセットアップ済み環境と Node.js 22.12 以上を使います。以下の Python 環境へのパスはリポジトリのルートからの相対パスです。モデル用環境では既存の CPU テストに必要な依存関係、画像用環境では API テストに必要な依存関係がそろっていることを確認します。
+リポジトリのルートで実行します。合成シナリオには Python 3.12 と Node.js 22.12 以上を使います。
 
 ```sh
-../PER-24-model-env/bin/python -V
-../microseg-design-PER-24/image-env/bin/python -V
+python3.12 -V
 node --version
 ```
 
@@ -15,15 +14,20 @@ node --version
 追加シナリオだけを確認する場合は次のコマンドを実行します。
 
 ```sh
-HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../PER-24-model-env/bin/python -B -m unittest core.test_particle_scenarios
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 python3.12 -B -m unittest core.test_particle_scenarios
 node --experimental-strip-types --test web/test/particle-scenarios.test.mjs
 ```
 
-既存の CPU モデル・API・Web テストも確認します。
+既存の CPU モデルと API のテストには、依存関係を導入済みの Python 3.12 環境を使います。`MODEL_PYTHON` と `API_PYTHON` に、それぞれリポジトリのルートから見た実行ファイルの相対パスを設定します。
 
 ```sh
-HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../PER-24-model-env/bin/python -B -m unittest discover -s core
-HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 ../microseg-design-PER-24/image-env/bin/python -B -m unittest discover -s api/tests
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 "${MODEL_PYTHON:?MODEL_PYTHON を設定してください}" -B -m unittest discover -s core
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 "${API_PYTHON:?API_PYTHON を設定してください}" -B -m unittest discover -s api/tests
+```
+
+Web と文書のテストも確認します。
+
+```sh
 node --experimental-strip-types --test web/test/*.test.mjs
 python3.12 -B -m unittest discover -s tests
 ```
@@ -41,4 +45,8 @@ python3.12 -B -m unittest discover -s tests
 
 [粒子評価 CLI](particle-evaluation-cli.md) は採点用のマスクと観測を含む JSON を集計します。画像ファイルの読込や推論は行いません。合成入力には `evidence: "synthetic"` を指定します。成功時は終了コード 0 で `evidence: "synthetic"`、`decision: "deferred"` を含む JSON を標準出力に返します。同じ入力で `evidence: "real"` を指定すると終了コード 2 で拒否し、標準出力は空です。
 
+入力ファイルを読み込めない場合も終了コードは 2 で、標準出力は空です。標準エラーにはパスを含まない `error: could not read input` が出ます。作業ディレクトリ、相対パス、読込権限を確認して再実行します。
+
 実画像での比較を準備する場合は、[SEM・TEM 粒子の推論評価手順](inference-evaluation.md)に沿って、利用許諾、画像・注釈の版と分割、参照マスク、比較対象のモデルと初期プロンプト、計測条件を先に確定します。採用判断には実画像と実機での測定が必要です。合成回帰の結果は座標・候補順・集計・保存形式の検証として記録します。
+
+ベンチマークの初回（cold）計測値は、実行順とファイルキャッシュの状態に依存する参考値として、計測順とともに記録します。初回値の差から高速化率は算出しません。入出力エラーが起きた反復は失敗として記録し、所要時間の集計から除外します。共有ログにはファイルパスを含めず、失敗した処理とエラーの種類を記録します。
