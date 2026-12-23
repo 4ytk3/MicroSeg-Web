@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { copy, type Copy } from './copy';
+import { IconButton } from './IconButton';
 import { Pane } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewError, PreviewSlot, readToken, type Preview } from './preview';
@@ -58,16 +59,16 @@ function App() {
   const latest = useRef(state);
   const [slots] = useState(() => ({ A: new PreviewSlot(), B: new PreviewSlot() }));
   const input = useRef<HTMLInputElement>(null);
-  const target = useRef<{ id: Field; editor: EditorState; image?: Preview; fieldSwitches: number } | null>(null);
+  const target = useRef<{ id: Field; editor: EditorState; image?: Preview } | null>(null);
   const sessionInput = useRef<HTMLInputElement>(null);
-  const session = useRef<SessionRequest | null>(null);
+  const sessions = useRef<Partial<Record<Field, SessionRequest>>>({});
   const sessionChoice = useRef<SessionRequest | null>(null);
   const t = copy[lang];
   const hasEdits = fields.some(id => dirty(state[id]));
 
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
   useEffect(() => () => {
-    session.current = null;
+    sessions.current = {};
     for (const field of fields) slots[field].dispose();
   }, [slots]);
   useEffect(() => {
@@ -107,8 +108,8 @@ function App() {
   }
 
   function finishSession(request: SessionRequest, notice?: Notice, editor?: EditorState) {
-    if (session.current !== request) return;
-    session.current = null;
+    if (sessions.current[request.id] !== request) return;
+    delete sessions.current[request.id];
     setField(request.id, previous => ({
       ...previous, sessionBusy: false, notice,
       ...(editor ? { editor, cleanEditor: editor, sessionRevision: previous.sessionRevision + 1 } : {}),
@@ -117,22 +118,23 @@ function App() {
 
   function activate(id: Field) {
     if (activeField.current === id) return;
-    if (session.current) finishSession(session.current, { key: 'sessionConflict', error: true });
     activeField.current = id;
     fieldSwitches.current++;
     setActive(id);
   }
 
   function choose(id: Field) {
-    activate(id);
-    const request = session.current;
-    const interrupted = request?.id === id;
-    if (interrupted) finishSession(request, { key: 'sessionConflict', error: true });
-    setField(id, previous => ({ ...previous, notice: interrupted ? previous.notice : undefined,
-      replacementRevision: previous.replacementRevision + 1 }));
     const { editor, image } = latest.current[id];
-    target.current = { id, editor, image, fieldSwitches: fieldSwitches.current };
+    target.current = { id, editor, image };
     input.current?.click();
+  }
+
+  function confirmDiscard(id: Field, image: Preview, key: 'confirmReplaceImage' | 'confirmLoadSession') {
+    const locale = language.current;
+    const labels = copy[locale];
+    const filename = image.file.name;
+    const name = locale === 'ja' ? `（${filename}）` : ` (${filename})`;
+    return window.confirm(`${labels.field} ${id}${name}\n\n${labels[key]}`);
   }
 
   function open(event: ChangeEvent<HTMLInputElement>) {
@@ -142,8 +144,10 @@ function App() {
     target.current = null;
     if (!file || !choice) return;
     const { id, editor, image } = choice;
-    if (session.current?.id === id) finishSession(session.current, { key: 'sessionConflict', error: true });
-    setField(id, previous => ({ ...previous, pending: true, error: undefined }));
+    const request = sessions.current[id];
+    if (request) finishSession(request, { key: 'sessionConflict', error: true });
+    setField(id, previous => ({ ...previous, pending: true, error: undefined,
+      notice: request ? previous.notice : undefined, replacementRevision: previous.replacementRevision + 1 }));
     let notice: Notice | undefined;
     void slots[id].load(signal => decodePreview(file, token, signal), result => {
       setField(id, previous => {
@@ -153,12 +157,11 @@ function App() {
       });
     }, () => {
       const current = latest.current[id];
-      if (current.image !== image || current.editor !== editor || current.geometryEditing
-        || (image && fieldSwitches.current !== choice.fieldSwitches)) {
+      if (current.image !== image || current.editor !== editor || current.geometryEditing) {
         notice = { key: 'replacementConflict', error: true };
         return false;
       }
-      if (dirty(current) && !window.confirm(copy[language.current].confirmReplaceImage)) {
+      if (image && dirty(current) && !confirmDiscard(id, image, 'confirmReplaceImage')) {
         notice = { key: 'replacementCanceled' };
         return false;
       }
@@ -166,22 +169,21 @@ function App() {
     });
   }
 
-  function startSession(key: 'sessionSaving' | 'sessionLoading') {
-    const id = activeField.current;
+  function startSession(id: Field, key: 'sessionSaving' | 'sessionLoading') {
     const { image, editor, pending, geometryEditing } = latest.current[id];
-    if (!image || pending || session.current) return;
+    if (!image || pending || sessions.current[id]) return;
     if (geometryEditing) {
       setField(id, previous => ({ ...previous, notice: { key: 'sessionEditInProgress', error: true } }));
       return;
     }
     const request = { id, image, editor };
-    session.current = request;
+    sessions.current[id] = request;
     setField(id, previous => ({ ...previous, sessionBusy: true, error: undefined, notice: { key } }));
     return request;
   }
 
   function sessionUnchanged(request: SessionRequest) {
-    if (session.current !== request) return false;
+    if (sessions.current[request.id] !== request) return false;
     const field = latest.current[request.id];
     if (field.editor === request.editor && field.image === request.image && !field.pending && !field.geometryEditing) return true;
     finishSession(request, { key: 'sessionConflict', error: true });
@@ -194,8 +196,8 @@ function App() {
     }
   }
 
-  async function saveSession() {
-    const request = startSession('sessionSaving');
+  async function saveSession(id: Field) {
+    const request = startSession(id, 'sessionSaving');
     if (!request) return;
     try {
       const json = await encodeSession(request.image, request.editor);
@@ -208,8 +210,8 @@ function App() {
     }
   }
 
-  function chooseSession() {
-    const request = startSession('sessionLoading');
+  function chooseSession(id: Field) {
+    const request = startSession(id, 'sessionLoading');
     if (!request) return;
     sessionChoice.current = request;
     sessionInput.current?.click();
@@ -229,7 +231,7 @@ function App() {
       const editor = await loadSession(file, request.image);
       if (!sessionUnchanged(request)) return;
       const current = latest.current[request.id];
-      if (dirty(current) && !window.confirm(copy[language.current].confirmLoadSession)) {
+      if (dirty(current) && !confirmDiscard(request.id, request.image, 'confirmLoadSession')) {
         finishSession(request, { key: 'sessionCanceled' });
         return;
       }
@@ -256,13 +258,21 @@ function App() {
     <div className="app" data-theme={theme}>
       <header className="topbar">
         <div className="brand"><span aria-hidden="true" className="brand-mark"><i /></span>MicroSeg
-          <span className="product">{t.viewer}</span>
+        </div>
+        <div className="work-actions">
+          <div className="segments" role="group" aria-label={t.layout}>
+            <IconButton icon="single" label={t.focus} aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')} />
+            <IconButton icon="split" label={t.compare} aria-pressed={layout === 'compare'} onClick={() => setLayout('compare')} />
+          </div>
+          <div className="segments" role="group" aria-label={t.field}>
+            {fields.map(id => <button key={id} aria-label={`${t.field} ${id}`} aria-pressed={active === id} onClick={() => activate(id)}>
+              {id}
+            </button>)}
+          </div>
         </div>
         <div className="top-actions">
-          <div className="segments" role="group" aria-label={t.theme}>
-            <button aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{t.dark}</button>
-            <button aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{t.light}</button>
-          </div>
+          <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={theme === 'dark' ? t.light : t.dark}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
           <div className="segments" role="group" aria-label={t.language}>
             <button lang="ja" aria-pressed={lang === 'ja'} onClick={() => { language.current = 'ja'; setLang('ja'); }}>JA</button>
             <button lang="en" aria-pressed={lang === 'en'} onClick={() => { language.current = 'en'; setLang('en'); }}>EN</button>
@@ -271,33 +281,9 @@ function App() {
       </header>
       <main>
         <h1 className="sr-only">{t[layout]}</h1>
-        <div className="workhead">
-          <div className="work-actions">
-            <div className="segments" role="group" aria-label={t.layout}>
-              <button aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')}>
-                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5" /></svg>Focus
-              </button>
-              <button aria-pressed={layout === 'compare'} onClick={() => setLayout('compare')}>
-                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="5" height="10" rx="1" /><rect x="9.5" y="3" width="5" height="10" rx="1" /></svg>Compare
-              </button>
-            </div>
-            <div className="segments" role="group" aria-label={t.field}>
-              {fields.map(id => <button key={id} aria-label={`${t.field} ${id}`} aria-pressed={active === id} onClick={() => activate(id)}>
-                {id}
-              </button>)}
-            </div>
-          </div>
-          {image && <div className="image-actions">
-            <button className="replace" onClick={() => choose(active)}>{t.replace}</button>
-            <div className="session-actions" role="group" aria-label={t.session}>
-              <button disabled={field.pending || field.sessionBusy} onClick={saveSession}>{t.saveSession}</button>
-              <button disabled={field.pending || field.sessionBusy} onClick={chooseSession}>{t.loadSession}</button>
-            </div>
-          </div>}
-          <input type="file" ref={input} onChange={open} hidden />
-          <input type="file" ref={sessionInput} accept=".json,application/json"
-            onChange={openSession} hidden />
-        </div>
+        <input type="file" ref={input} onChange={open} hidden />
+        <input type="file" ref={sessionInput} accept=".json,application/json"
+          onChange={openSession} hidden />
         {!token && <p className="notice">{t.launcher}</p>}
         <div className={`workspace ${layout}`}>
           <div className="panes" role="region" aria-label={t.views}>
@@ -320,15 +306,18 @@ function App() {
                   suggestionDisabled={id !== active || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} t={t} lang={lang}
                   activate={() => activate(id)} open={() => choose(id)}
+                  save={() => void saveSession(id)} load={() => chooseSession(id)}
+                  fileBusy={!!pane.pending || !!pane.sessionBusy}
                   changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
                   geometryActivity={editing => changePane(previous => ({
                     ...previous, geometryEditing: editing, editor: editing ? { ...previous.editor } : previous.editor,
                   }))}
-                  update={change => changePane(previous => ({ ...previous, view: change(previous.view) }))} />
-                {pane.pending && <div className="pane-message" role="status">{t.loading}</div>}
-                {pane.error != null && <div className="pane-message error" role="alert">{errorText(pane.error)}</div>}
-                {pane.notice && <div className={`pane-message${pane.notice.error ? ' error' : ''}`}
-                  role={pane.notice.error ? 'alert' : 'status'}>{t[pane.notice.key]}</div>}
+                  update={change => changePane(previous => ({ ...previous, view: change(previous.view) }))}>
+                  {pane.pending && <div className="pane-message" role="status">{t.loading}</div>}
+                  {pane.error != null && <div className="pane-message error" role="alert">{errorText(pane.error)}</div>}
+                  {pane.notice && <div className={`pane-message${pane.notice.error ? ' error' : ''}`}
+                    role={pane.notice.error ? 'alert' : 'status'}>{t[pane.notice.key]}</div>}
+                </Pane>
               </div>;
             })}
           </div>

@@ -70,14 +70,37 @@ def run():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"{ORIGIN}/#token={TOKEN}")
-        expect(page.get_by_role("button", name="Focus")).to_have_attribute("aria-pressed", "true")
+        expect(page.get_by_role("button", name="単一視野")).to_have_attribute("aria-pressed", "true")
+        banner = page.get_by_role("banner")
+        expect(banner.get_by_role("button", name="ライトモードに切り替え")).to_be_visible()
+
+        def assert_tooltip(label):
+            tip = page.locator(".icon-tooltip")
+            expect(tip).to_have_text(label)
+            expect(tip).to_be_in_viewport(ratio=1)
+            assert tip.evaluate("""node => {
+                const { left, right } = node.getBoundingClientRect();
+                return left >= 8 && right <= document.documentElement.clientWidth - 8;
+            }""")
+
+        page.keyboard.press("Tab")
+        expect(banner.get_by_role("button", name="単一視野")).to_be_focused()
+        assert_tooltip("単一視野")
+        page.keyboard.press("Escape")
+        expect(page.locator(".icon-tooltip")).to_have_count(0)
+        assert banner.locator(".work-actions").bounding_box()["y"] < 49
+        assert banner.bounding_box()["height"] == 49
         assert page.url == f"{ORIGIN}/"
         assert page.evaluate("localStorage.length") == 0
         assert page.evaluate("sessionStorage.getItem('microseg.viewer.token')") == TOKEN
+        page.set_viewport_size({"width": 320, "height": 800})
+        assert banner.locator(".work-actions").bounding_box()["y"] > banner.locator(".brand").bounding_box()["y"]
+        assert page.evaluate("document.documentElement.scrollWidth") == 320
+        page.set_viewport_size({"width": 1280, "height": 800})
         page.reload()
 
         page.get_by_role("button", name="EN", exact=True).click()
-        page.get_by_role("button", name="Light", exact=True).click()
+        page.get_by_role("button", name="Switch to light theme", exact=True).click()
         expect(page.get_by_role("heading", name="Single field")).to_be_visible()
         a = page.get_by_role("region", name="Field A", exact=True)
         b = page.get_by_role("region", name="Field B", exact=True)
@@ -85,15 +108,50 @@ def run():
         expect(page.get_by_role("button", name="Open image", exact=True)).to_have_count(1)
         expect(page.get_by_role("complementary")).to_have_count(0)
         expect(a.get_by_text("PNG, JPEG, TIFF", exact=True)).to_be_visible()
-        page.get_by_role("button", name="Compare").click()
+        page.get_by_role("button", name="Field comparison").click()
         expect(a.get_by_role("button", name="Open image")).to_have_class("primary")
         expect(b.get_by_role("button", name="Open image")).to_have_class("secondary")
-        page.get_by_role("button", name="Focus").click()
+        page.get_by_role("button", name="Single field").click()
 
         def choose(button, filename, body):
             with page.expect_file_chooser() as chooser:
                 button.click()
             chooser.value.set_files({"name": filename, "mimeType": "image/png", "buffer": body})
+
+        # Hold the existing Web Crypto call to control the order of real UI events.
+        def hold_digest():
+            page.evaluate("""() => {
+                const digest = crypto.subtle.digest;
+                crypto.subtle.digest = function (...args) {
+                    crypto.subtle.digest = digest;
+                    return new Promise(resolve => {
+                        window.releaseSessionDigest = () => {
+                            delete window.releaseSessionDigest;
+                            resolve(digest.apply(this, args));
+                        };
+                    });
+                };
+            }""")
+
+        def wait_for_digest():
+            page.wait_for_function("typeof window.releaseSessionDigest === 'function'")
+
+        def release_digest():
+            page.evaluate("window.releaseSessionDigest()")
+
+        def hold_preview():
+            page.evaluate("""() => {
+                const decode = HTMLImageElement.prototype.decode;
+                HTMLImageElement.prototype.decode = function () {
+                    HTMLImageElement.prototype.decode = decode;
+                    return new Promise(resolve => {
+                        window.releasePreview = () => {
+                            delete window.releasePreview;
+                            resolve(decode.call(this));
+                        };
+                    });
+                };
+            }""")
 
         choose(a.get_by_role("button", name="Open image"), "=1+1,synthetic-a.png", source_a)
         expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 160)
@@ -116,17 +174,17 @@ def run():
         panned = a.get_by_role("img").evaluate("(img) => img.style.transform")
         assert panned != initial
 
-        page.get_by_role("button", name="Compare").click()
+        page.get_by_role("button", name="Field comparison").click()
         b.get_by_text("No image loaded").click()
         expect(page.get_by_role("button", name="Field B")).to_have_attribute("aria-pressed", "true")
         long_name = "synthetic-" * 19 + ".png"
         choose(b.get_by_role("button", name="Open image"), long_name, source_b)
         expect(b.get_by_role("img")).to_have_js_property("naturalHeight", 144)
         expect(page.get_by_text("8 bit", exact=True)).to_be_visible()
-        page.get_by_role("button", name="Focus").click()
+        page.get_by_role("button", name="Single field").click()
         expect(b.get_by_role("img")).to_be_visible()
         expect(a).to_have_count(0)
-        choose(page.get_by_role("button", name="Replace image"), "invalid.tif", b"invalid")
+        choose(b.get_by_role("button", name="Open another image"), "invalid.tif", b"invalid")
         expect(page.get_by_role("alert")).to_contain_text("Synthetic decode failure")
         expect(b.get_by_role("img")).to_have_attribute("alt", long_name)
         page.get_by_role("button", name="Field A").click()
@@ -140,11 +198,22 @@ def run():
             box = field.get_by_role("img").bounding_box()
             return box["x"] + x * box["width"] / width, box["y"] + y * box["height"] / height
 
-        def draw(field, vertices):
+        def image_geometry(field):
+            return field.get_by_role("img").evaluate("""img => {
+                const { x, y, width, height } = img.getBoundingClientRect();
+                return { x: x + window.scrollX, y: y + window.scrollY, width, height,
+                    transform: getComputedStyle(img).transform, inline: img.style.transform };
+            }""")
+
+        def draw(field, vertices, expected_geometry=None):
             field.get_by_role("button", name="New polygon").click()
             field.locator(".viewport").scroll_into_view_if_needed()
+            if expected_geometry is not None:
+                assert image_geometry(field) == expected_geometry
             for x, y in vertices:
                 page.mouse.click(*image_point(field, x, y))
+                if expected_geometry is not None:
+                    assert image_geometry(field) == expected_geometry
 
         def select(field, number):
             return field.get_by_role("button", name=f"Polygon {number}", exact=True)
@@ -180,14 +249,17 @@ def run():
         csv_a = a.get_by_role("button", name="Download CSV", exact=True)
         expect(csv_a).to_be_disabled()
         rectangle = [(4, 3), (14, 3), (14, 9), (4, 9)]
-        draw(a, rectangle)
+        fit_geometry = image_geometry(a)
+        draw(a, rectangle, fit_geometry)
         expect(csv_a).to_be_disabled()
         a.locator(".viewport").press("Enter")
+        assert image_geometry(a) == fit_geometry
         expect(a.get_by_text("60 px²", exact=True)).to_have_count(2)
         calibration_a = a.get_by_role("textbox", name="Calibration (nm/px)")
         calibration_a.fill("2")
         expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
         calibration_a.fill("0")
+        assert image_geometry(a) == fit_geometry
         expect(a.get_by_text("Enter a positive finite calibration.")).to_be_visible()
         expect(a.get_by_text("60 px²", exact=True)).to_have_count(0)
         calibration_a.fill("2")
@@ -195,10 +267,24 @@ def run():
         a.get_by_role("button", name="Zoom in").click()
         expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
         expect(a.locator(".polygon-line")).to_have_attribute("points", "4,3 14,3 14,9 4,9")
-        draw(a, [(64, 43), (74, 49), (64, 49), (74, 43)])
+        viewport.press("ArrowRight")
+        panned_geometry = image_geometry(a)
+        help_button = a.get_by_role("button", name="Polygon drawing help")
+        help_button.press("Enter")
+        expect(help_button).to_have_attribute("aria-expanded", "true")
+        assert image_geometry(a) == panned_geometry
+        help_button.press("Enter")
+        draw(a, [(64, 43), (74, 49), (64, 49), (74, 43)], panned_geometry)
+        help_button.press("Enter")
+        viewport.press("Escape")
+        expect(help_button).to_have_attribute("aria-expanded", "false")
+        expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
+        assert image_geometry(a) == panned_geometry
         a.get_by_role("button", name="Commit polygon").click()
+        assert image_geometry(a) == panned_geometry
         expect(a.get_by_text("Use at least three points and a simple polygon.")).to_be_visible()
         a.locator(".viewport").press("Escape")
+        assert image_geometry(a) == panned_geometry
         expect(select(a, 2)).to_have_count(0)
         a.get_by_role("button", name="Fit", exact=True).click()
 
@@ -321,9 +407,32 @@ def run():
         assert_mask(body, 160, 120, lambda x, y: 6 <= x < 16 and 3 <= y < 9)
 
         page.set_viewport_size({"width": 390, "height": 750})
-        page.get_by_role("button", name="Compare").click()
+        page.get_by_role("button", name="Field comparison").click()
+        split_geometry = (image_geometry(a), image_geometry(b))
+        page.get_by_role("button", name="Switch to dark theme").press("Enter")
+        assert (image_geometry(a), image_geometry(b)) == split_geometry
         page.get_by_role("button", name="Field B").click()
+        expect(b).to_have_attribute("data-active", "true")
+        assert (image_geometry(a), image_geometry(b)) == split_geometry
         expect(b.get_by_role("img")).to_be_visible()
+        assert b.locator(".filename").evaluate("node => node.scrollWidth > node.clientWidth")
+        assert b.locator(".viewport").bounding_box()["height"] == 255
+        badge = b.locator(".pane-badge")
+        active_colors = badge.evaluate("""badge => {
+            const pane = badge.closest('.pane');
+            return [getComputedStyle(badge).backgroundColor,
+                getComputedStyle(pane, '::after').borderTopColor, getComputedStyle(pane).getPropertyValue('--focus').trim()];
+        }""")
+        assert active_colors[0] == active_colors[1] == "rgb(90, 197, 175)"
+        assert active_colors[2] == "#a8c8ff"
+        draw(a, [(64, 43)])
+        assert (image_geometry(a), image_geometry(b)) == split_geometry
+        a.get_by_role("button", name="Commit polygon").click()
+        expect(a.get_by_text("Use at least three points and a simple polygon.")).to_be_attached()
+        assert (image_geometry(a), image_geometry(b)) == split_geometry
+        a.get_by_role("button", name="Cancel", exact=True).click()
+        assert (image_geometry(a), image_geometry(b)) == split_geometry
+        page.get_by_role("button", name="Field B").click()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
         expect(select(b, 1)).to_have_count(0)
         calibration_b = b.get_by_role("textbox", name="Calibration (nm/px)")
@@ -349,14 +458,81 @@ def run():
         assert_mask(body, 96, 144, lambda x, y: 48 <= x < 58 and 72 <= y < 78)
         b.get_by_role("button", name="Zoom in").click()
         expect(b.locator(".zoom-value")).to_have_text("125%")
-        choose(page.get_by_role("button", name="Replace image"), "invalid.tif", b"invalid")
+        b.locator(".viewport").press("ArrowLeft")
+        b_zoomed_geometry = image_geometry(b)
+        choose(b.get_by_role("button", name="Open another image"), "invalid.tif", b"invalid")
         expect(page.get_by_role("alert")).to_contain_text("Synthetic decode failure")
         expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
         expect(b.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
+        assert image_geometry(b) == b_zoomed_geometry
         expect(b.locator(".zoom-value")).to_have_text("125%")
-        page.once("dialog", lambda dialog: dialog.accept())
-        choose(page.get_by_role("button", name="Replace image"), "replacement.png", source_a)
-        expect(b.get_by_role("img")).to_have_attribute("alt", "replacement.png")
+        page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        b_save = b.get_by_role("button", name="Save edits")
+        b_load = b.get_by_role("button", name="Load edits")
+        _, b_sidecar = download(b_save, r"microseg-session-v1-[a-f0-9-]+\.json")
+        assert json.loads(b_sidecar)["image"]["sha256"] == hashlib.sha256(source_b).hexdigest()
+        expect(a).to_have_attribute("data-active", "true")
+        choose(a.get_by_role("button", name="Load edits"), "foreign.json", b_sidecar)
+        expect(a.get_by_role("alert")).to_contain_text("different original image")
+        expect(calibration_a).to_have_value("2")
+        with page.expect_file_chooser() as chooser:
+            b_load.click()
+        chooser.value.element.dispatch_event("cancel")
+        expect(b_load).to_be_enabled()
+        load_prompts = []
+
+        def accept_b_load(dialog):
+            load_prompts.append(dialog.message)
+            dialog.accept()
+
+        hold_digest()
+        choose(b_load, "b-edits.json", b_sidecar)
+        wait_for_digest()
+        page.get_by_role("button", name="Field B", exact=True).press("Enter")
+        page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        page.once("dialog", accept_b_load)
+        release_digest()
+        expect(b.get_by_role("status")).to_have_text("Session loaded.")
+        assert load_prompts == [
+            f"Field B ({long_name})\n\nDiscard unsaved edits and any polygon draft and load this session?"
+        ]
+        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
+        expect(a).to_have_attribute("data-active", "true")
+        expect(calibration_a).to_have_value("2")
+        # Make B dirty again while leaving A selected for the file action.
+        calibration_b.fill("4")
+        page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        replacement = b.get_by_role("button", name="Open another image")
+        with page.expect_file_chooser() as chooser:
+            replacement.click()
+        chooser.value.element.dispatch_event("cancel")
+        expect(b.get_by_role("img")).to_have_attribute("alt", long_name)
+        hold_preview()
+        with page.expect_file_chooser() as chooser:
+            replacement.click()
+        page.get_by_role("button", name="Field B", exact=True).press("Enter")
+        page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        chooser.value.set_files({"name": "replacement.png", "mimeType": "image/png", "buffer": source_a})
+        page.wait_for_function("typeof window.releasePreview === 'function'")
+        page.get_by_role("button", name="Field B", exact=True).press("Enter")
+        page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        page.get_by_role("button", name="JA", exact=True).click()
+        expect(banner.get_by_role("button", name="ライトモードに切り替え")).to_be_visible()
+        replacement_prompts = []
+
+        def accept_replacement(dialog):
+            replacement_prompts.append(dialog.message)
+            dialog.accept()
+
+        page.once("dialog", accept_replacement)
+        page.evaluate("window.releasePreview()")
+        expect(page.get_by_role("region", name="視野 B", exact=True).get_by_role("img")).to_have_attribute(
+            "alt", "replacement.png"
+        )
+        assert replacement_prompts == [
+            f"視野 B（{long_name}）\n\n未保存の編集や作図中のポリゴンを破棄して、別の画像を開きますか？"
+        ]
+        page.get_by_role("button", name="EN", exact=True).click()
         expect(b.get_by_role("img")).to_have_js_property("naturalWidth", 160)
         expect(b.locator(".zoom-value")).to_have_text("100%")
         expect(select(b, 1)).to_have_count(0)
@@ -364,25 +540,34 @@ def run():
         expect(b.get_by_role("button", name="Undo", exact=True)).to_be_disabled()
         expect(calibration_a).to_have_value("2")
         expect(select(a, 2)).to_be_visible()
+        expect(a).to_have_attribute("data-active", "true")
+        page.get_by_role("button", name="Field B", exact=True).click()
         page.get_by_role("button", name="JA", exact=True).click()
         japanese_b = page.get_by_role("region", name="視野 B", exact=True)
-        expect(japanese_b.locator(".active-label")).to_contain_text("操作中")
-        expect(page.get_by_role("button", name="画像を差し替え")).to_be_visible()
+        expect(japanese_b).to_have_attribute("data-active", "true")
+        replace_ja = japanese_b.get_by_role("button", name="別の画像を開く")
+        expect(replace_ja).to_have_attribute("title", "別の画像を開く")
+        page.keyboard.press("Tab")
+        replace_ja.focus()
+        expect(replace_ja).to_be_focused()
+        assert_tooltip("別の画像を開く")
+        page.get_by_role("button", name="ライトモードに切り替え").click()
+        expect(page.get_by_role("button", name="ダークモードに切り替え")).to_be_visible()
         expect(japanese_b.get_by_role("button", name="ポリゴンを追加")).to_be_visible()
         expect(japanese_b.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_disabled()
         japanese_a = page.get_by_role("region", name="視野 A", exact=True)
         expect(japanese_a.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
         expect(japanese_a.get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
-        save_ja = page.get_by_role("button", name="セッションを保存", exact=True)
-        load_ja = page.get_by_role("button", name="セッションを読み込む", exact=True)
+        save_ja = japanese_b.get_by_role("button", name="編集内容を保存", exact=True)
+        load_ja = japanese_b.get_by_role("button", name="編集内容を読み込む", exact=True)
         expect(save_ja).to_be_visible()
         expect(load_ja).to_be_visible()
         page.get_by_role("button", name="EN", exact=True).click()
         page.set_viewport_size({"width": 1280, "height": 800})
         page.get_by_role("button", name="Field A", exact=True).click()
-        save = page.get_by_role("button", name="Save session", exact=True)
-        load = page.get_by_role("button", name="Load session", exact=True)
+        save = a.get_by_role("button", name="Save edits", exact=True)
+        load = a.get_by_role("button", name="Load edits", exact=True)
         select(a, 1).click()
         save_names = []
         for _ in range(2):
@@ -415,7 +600,7 @@ def run():
         blocked_calibration = blocked_page.get_by_role("textbox", name="Calibration (nm/px)")
         blocked_calibration.fill("11")
         with blocked_page.expect_download() as canceled:
-            blocked_page.get_by_role("button", name="Save session", exact=True).click()
+            blocked_page.get_by_role("button", name="Save edits", exact=True).click()
         assert canceled.value.failure() is not None
         assert blocked_page.evaluate("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))") is False
         expect(blocked_page.get_by_role("status")).to_have_text("Session download requested.")
@@ -425,14 +610,14 @@ def run():
 
         blocked_page.once("dialog", lambda dialog: dialog.dismiss())
         with blocked_page.expect_file_chooser() as chooser:
-            blocked_page.get_by_role("button", name="Load session", exact=True).click()
+            blocked_page.get_by_role("button", name="Load edits", exact=True).click()
         chooser.value.set_files({"name": "session.json", "mimeType": "application/json", "buffer": sidecar})
         expect(blocked_page.get_by_role("status")).to_have_text("Session load canceled.")
         expect(blocked_calibration).to_have_value("11")
 
         blocked_page.once("dialog", lambda dialog: dialog.dismiss())
         with blocked_page.expect_file_chooser() as chooser:
-            blocked_page.get_by_role("button", name="Replace image", exact=True).click()
+            blocked_page.get_by_role("button", name="Open another image", exact=True).click()
         chooser.value.set_files({"name": "blocked-replacement.png", "mimeType": "image/png", "buffer": same_size})
         expect(blocked_page.get_by_role("status")).to_have_text("Image replacement canceled.")
         expect(blocked_calibration).to_have_value("11")
@@ -479,28 +664,7 @@ def run():
         a.get_by_role("button", name="Commit polygon").click()
         expect(select(a, 4)).to_have_attribute("aria-pressed", "true")
 
-        # Hold the existing Web Crypto call to control the order of real UI events.
-        def hold_digest():
-            page.evaluate("""() => {
-                const digest = crypto.subtle.digest;
-                crypto.subtle.digest = function (...args) {
-                    crypto.subtle.digest = digest;
-                    return new Promise(resolve => {
-                        window.releaseSessionDigest = () => {
-                            delete window.releaseSessionDigest;
-                            resolve(digest.apply(this, args));
-                        };
-                    });
-                };
-            }""")
-
-        def wait_for_digest():
-            page.wait_for_function("typeof window.releaseSessionDigest === 'function'")
-
-        def release_digest():
-            page.evaluate("window.releaseSessionDigest()")
-
-        conflict = page.get_by_text("The field, image, or edits changed. The session operation was canceled.", exact=True)
+        conflict = page.get_by_text("The image or edits changed. The session operation was canceled.", exact=True)
         hold_digest()
         load_json(sidecar)
         wait_for_digest()
@@ -524,9 +688,10 @@ def run():
         load_json(sidecar)
         wait_for_digest()
         page.get_by_role("button", name="Field B", exact=True).click()
-        page.get_by_role("button", name="Field A", exact=True).click()
+        page.once("dialog", lambda dialog: dialog.dismiss())
         release_digest()
-        expect(conflict).to_be_visible()
+        page.get_by_role("button", name="Field A", exact=True).click()
+        expect(a.get_by_role("status")).to_have_text("Session load canceled.")
         expect(calibration_a).to_have_value("9")
 
         with page.expect_file_chooser() as canceled_chooser:
@@ -534,19 +699,8 @@ def run():
         canceled_chooser.value.element.dispatch_event("cancel")
         expect(load).to_be_enabled()
 
-        page.evaluate("""() => {
-            const decode = HTMLImageElement.prototype.decode;
-            HTMLImageElement.prototype.decode = function () {
-                HTMLImageElement.prototype.decode = decode;
-                return new Promise(resolve => {
-                    window.releasePreview = () => {
-                        delete window.releasePreview;
-                        resolve(decode.call(this));
-                    };
-                });
-            };
-        }""")
-        choose(page.get_by_role("button", name="Replace image"), "stale-replacement.png", same_size)
+        hold_preview()
+        choose(a.get_by_role("button", name="Open another image"), "stale-replacement.png", same_size)
         page.wait_for_function("typeof window.releasePreview === 'function'")
         draw(a, [(40, 40), (50, 40), (50, 46)])
         page.evaluate("window.releasePreview()")
@@ -554,7 +708,7 @@ def run():
         expect(a.get_by_role("img")).to_have_attribute("alt", "renamed-original.png")
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(3)
         page.once("dialog", lambda dialog: dialog.dismiss())
-        choose(page.get_by_role("button", name="Replace image"), "canceled.png", same_size)
+        choose(a.get_by_role("button", name="Open another image"), "canceled.png", same_size)
         expect(page.get_by_text("Image replacement canceled.", exact=True)).to_be_visible()
         expect(a.get_by_role("img")).to_have_attribute("alt", "renamed-original.png")
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(3)
@@ -564,7 +718,7 @@ def run():
         load_json(sidecar)
         wait_for_digest()
         page.once("dialog", lambda dialog: dialog.accept())
-        choose(page.get_by_role("button", name="Replace image"), "same-size.png", same_size)
+        choose(a.get_by_role("button", name="Open another image"), "same-size.png", same_size)
         expect(a.get_by_role("img")).to_have_attribute("alt", "same-size.png")
         release_digest()
         expect(conflict).to_be_visible()
