@@ -84,7 +84,7 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .filename { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewport {
   --focus: #8ddac5;
-  position: relative; display: grid; place-items: center; isolation: isolate; overflow: hidden;
+  position: relative; display: grid; place-items: center; isolation: isolate; overflow: clip;
   height: clamp(320px, calc(100dvh - 242px), 1000px); background: #101214; color: #e5e8e9;
   border-top: 1px solid var(--line);
 }
