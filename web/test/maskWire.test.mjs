@@ -28,6 +28,30 @@ test('mask wire known answers', () => {
   }
 });
 
+test('accepts and normalizes integral JSON dimensions', () => {
+  const pixels = Uint8Array.of(1);
+  const canonical = { width: 1, height: 1, data: 'gA==' };
+  const decoded = { width: 1, height: 1, pixels, pixelCount: 1 };
+  for (const token of ['1', '1.0', '1e0', '10e-1']) {
+    const wire = JSON.parse(`{"width":${token},"height":${token},"data":"gA=="}`);
+    assert.deepEqual(decodeMask(wire, 1, 1), decoded, token);
+    const { width, height } = wire;
+    assert.deepEqual(decodeMask(canonical, width, height), decoded, token);
+    assert.deepEqual(encodeMask(pixels, width, height), canonical, token);
+  }
+});
+
+test('rejects invalid JSON dimension values', () => {
+  const wire = { width: 1, height: 1, data: 'gA==' };
+  for (const token of ['true', 'false', '"1"', 'null', '1.5', '0', '-0.0', '-1e0',
+    '16385.0', '1e309', '-1e309']) {
+    const dimension = JSON.parse(token);
+    for (const key of ['width', 'height']) {
+      assert.throws(() => decodeMask({ ...wire, [key]: dimension }, 1, 1), TypeError, `${key}: ${token}`);
+    }
+  }
+});
+
 test('separate masks preserve holes and overlap', () => {
   const [ring, diagonal] = fixtures.slice(-2).map(([width, height, , data]) =>
     decodeMask({ width, height, data }, width, height).pixels);

@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from core.mask_wire import decode_mask, encode_mask
@@ -29,6 +30,29 @@ class MaskWireTest(unittest.TestCase):
                 decoded = decode_mask(wire, width, height)
                 self.assertEqual(decoded, mask)
                 self.assertEqual(sum(map(sum, decoded)), count)
+
+    def test_accepts_and_normalizes_integral_json_dimensions(self):
+        mask = ((1,),)
+        canonical = {"width": 1, "height": 1, "data": "gA=="}
+        for token in ("1", "1.0", "1e0", "10e-1"):
+            with self.subTest(token=token):
+                wire = json.loads(f'{{"width":{token},"height":{token},"data":"gA=="}}')
+                self.assertEqual(decode_mask(wire, 1, 1), mask)
+                width, height = wire["width"], wire["height"]
+                self.assertEqual(decode_mask(canonical, width, height), mask)
+                encoded = encode_mask(mask, width, height)
+                self.assertEqual(encoded, canonical)
+                self.assertIs(type(encoded["width"]), int)
+                self.assertIs(type(encoded["height"]), int)
+
+    def test_rejects_invalid_json_dimension_values(self):
+        wire = {"width": 1, "height": 1, "data": "gA=="}
+        for token in ('true', 'false', '"1"', 'null', '1.5', '0', '-0.0', '-1e0',
+                      '16385.0', '1e309', '-1e309'):
+            dimension = json.loads(token)
+            for key in ("width", "height"):
+                with self.subTest(token=token, key=key), self.assertRaises(ValueError):
+                    decode_mask({**wire, key: dimension}, 1, 1)
 
     def test_masks_keep_holes_and_overlap_independently(self):
         ring, diagonal = [
