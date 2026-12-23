@@ -59,6 +59,21 @@ class DocsChecks(unittest.TestCase):
         self.write("README.md", '[broken](missing.md\n  "title")\n')
         self.assertIn("README.md:1", self.check(1))
 
+        titles = (
+            '"first\nsecond"',
+            "'first\nsecond'",
+            "(first\nsecond)",
+            '"first\\"quoted\\"\nsecond"',
+            "'first\\'quoted\\'\nsecond'",
+            "(first\\)\nsecond)",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.write("README.md", f"[valid](target.md {title})\n")
+                self.check(0)
+                self.write("README.md", f"[broken](missing.md {title})\n")
+                self.assertIn("README.md:1", self.check(1))
+
     def test_trailing_whitespace(self):
         self.write("README.md", "fine\nspaces  \ntab\t\n")
         output = self.check(1)
