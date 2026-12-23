@@ -1,6 +1,6 @@
 # SAM 2.1 のオフライン画像推論
 
-`Sam21LocalAdapter` は、信頼済みのローカルチェックポイントを Hugging Face Transformers の `Sam2Model` で読み込みます。1 枚の 8 ビットグレースケール画像を対象に、CPU・float32 で対話型マスク候補を返します。依存パッケージの読み込みはアダプターの生成時に行うため、手動計測には Python 3.12 の標準ライブラリだけで足ります。
+`Sam21LocalAdapter` は、信頼済みのローカルチェックポイントを Hugging Face Transformers の `Sam2Model` で読み込みます。1 枚の 8 ビットグレースケール画像を対象に、CPU または CUDA で対話型マスク候補を返します。依存パッケージの読み込みはアダプターの生成時に行うため、手動計測には Python 3.12 の標準ライブラリだけで足ります。
 
 ## セットアップ
 
@@ -44,13 +44,15 @@ from core.inference import Box, GrayImage, ModelIdentity, ModelSelection, Reques
 from core.sam2_local import Sam21LocalAdapter
 
 selection = ModelSelection(ModelIdentity("SAM 2", "2.1", "reviewed-hiera-tiny-revision"))
-adapter = Sam21LocalAdapter(selection, "/absolute/path/to/trusted-sam21")
+adapter = Sam21LocalAdapter(selection, "/absolute/path/to/trusted-sam21", device="cpu")
 revision = Revision("sample", 0, 1)
 request = Request(revision, GrayImage(3, 2, bytes([0, 64, 128, 128, 192, 255])), box=Box(0, 0, 3, 2))
 suggestions = suggest_masks(
     request, model=selection, adapter=adapter, current_revision=lambda: revision,
 )
 ```
+
+`device` の既定値は `"cpu"` です。CUDA 対応の PyTorch と利用可能な GPU がある環境では `device="cuda"` を指定できます。モデルの読み込みと画像の前処理は CPU で行い、推論は選択したデバイスで行います。モデルと浮動小数点入力は float32 を明示し、自動混合精度を無効にします。CUDA が利用できない場合やメモリ不足などで推論に失敗した場合は `ModelUnavailableError` が発生し、CPU での再試行は行いません。CUDA 推論の失敗後はモデルへの参照を解放します。再び推論するにはアダプターを作り直します。
 
 グレースケール値は RGB の各チャンネルに複製し、保存されたプロセッサ設定で前処理します。点は元画像の画素インデックスとし、正点を `1`、負点を `0` に変換します。リサイズ後と元画像の幅・高さの比をそれぞれ `sx`、`sy` とします。Hugging Face のプロンプトエンコーダーが各座標に `0.5` を加えるため、モデル入力には次の座標を渡します。
 
@@ -59,7 +61,7 @@ suggestions = suggest_masks(
 
 点のみ、矩形のみ、同じ対象への点と矩形の併用に対応します。
 
-候補のロジットを元の高さと幅に補間し、0 を超える画素を前景にします。予測 IoU スコアの降順で、同点はモデルの返却順です。候補はそれぞれ独立した二値マスクとして返し、穴、重複、空マスクを保持します。自動抽出、動画追跡、学習、GPU 実行は対象外です。
+候補のロジットを元の高さと幅に補間し、0 を超える画素を前景にします。予測 IoU スコアの降順で、同点はモデルの返却順です。候補はそれぞれ独立した二値マスクとして返し、穴、重複、空マスクを保持します。自動抽出、動画追跡、学習は対象外です。
 
 ## 検証
 
@@ -81,4 +83,4 @@ python3.12 -B -m unittest discover -s core
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 "$MODEL_ENV/bin/python" -B -m unittest discover -s core
 ```
 
-推論依存パッケージがない場合のみ、該当する統合テストをスキップします。統合テストは一時ディレクトリにランダム初期化した小型 `Sam2Model` を保存し、合成した非正方形画像で CPU の forward、点・矩形の座標、元解像度へのマスク復元を確認します。配布済みチェックポイントの互換性、実画像での精度、処理時間、ピークメモリは未検証です。
+推論依存パッケージがない場合のみ、該当する統合テストをスキップします。統合テストは一時ディレクトリにランダム初期化した小型 `Sam2Model` を保存し、合成した非正方形画像で CPU の forward、点・矩形の座標、元解像度へのマスク復元を確認します。CUDA の利用不可、メモリ不足、位置埋め込みキャッシュの無効化は CPU 上で検証します。実 GPU、配布済みチェックポイントの互換性、実画像での精度、処理時間、ピークメモリは未検証です。

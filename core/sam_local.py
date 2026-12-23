@@ -1,4 +1,4 @@
-"""Offline, CPU-only inference using a trusted local Hugging Face SAM export."""
+"""Offline inference using a trusted local Hugging Face SAM export."""
 
 import hashlib
 import json
@@ -184,12 +184,15 @@ def _attach_lora(model, directory, base_manifest, torch, load_file):
 
 
 class SamLocalAdapter(LocalAdapter):
-    """Bind a selection to explicit, verified local directories and load it on CPU."""
+    """Load verified local weights for FP32 inference on CPU or CUDA."""
 
     def __init__(
         self, model: ModelSelection, *, base_dir: str | Path, adapter_dir: str | Path | None = None,
+        device: str = "cpu",
     ) -> None:
         try:
+            if device not in ("cpu", "cuda"):
+                raise ValueError("device must be cpu or cuda")
             if model.base.family != "SAM":
                 raise ValueError("only the SAM model family is supported")
             if (model.lora is None) != (adapter_dir is None):
@@ -213,27 +216,44 @@ class SamLocalAdapter(LocalAdapter):
             from PIL import Image
             from safetensors.torch import load_file
 
+            if device == "cuda" and not torch.cuda.is_available():
+                raise ValueError("CUDA is unavailable")
             with torch.device("cpu"):
                 sam = _load_base(base_dir, torch, load_file)
                 if adapter_dir is not None:
                     sam = _attach_lora(sam, adapter_dir, base, torch, load_file)
-            self._sam = sam.eval()
+            self._sam = sam.eval().to(device=device, dtype=torch.float32)
             self._model = model
             self._torch = torch
             self._image = Image
+            self._device = device
+            return
         except Exception as exc:
-            raise ModelUnavailableError(f"Cannot load local SAM: {exc}") from exc
+            message = f"Cannot load local SAM: {exc}"
+            if device != "cuda":
+                raise ModelUnavailableError(message) from exc
+            # A failed transfer can leave part of the model on CUDA.
+            sam = None
+        raise ModelUnavailableError(message)
 
     @property
     def model(self) -> ModelSelection:
         return self._model
 
     def predict(self, request: Request) -> tuple[BinaryMask, ...]:
+        if self._sam is None:
+            raise ModelUnavailableError("Local SAM is unavailable after a CUDA failure")
+        torch = self._torch
         try:
-            with self._torch.inference_mode(), self._torch.device("cpu"):
+            with torch.inference_mode(), torch.device(self._sam.device), torch.autocast(self._device, enabled=False):
                 return self._predict(request)
         except Exception as exc:
-            raise ModelUnavailableError(f"Local SAM prediction failed: {exc}") from exc
+            message = f"Local SAM prediction failed: {exc}"
+            if self._device != "cuda":
+                raise ModelUnavailableError(message) from exc
+            self._sam = None
+        # Raise outside the handler so the failed forward's tensors aren't retained.
+        raise ModelUnavailableError(message)
 
     def _predict(self, request: Request) -> tuple[BinaryMask, ...]:
         torch = self._torch
@@ -242,7 +262,8 @@ class SamLocalAdapter(LocalAdapter):
         image = self._image.frombytes("L", (width, height), request.image.pixels)
         resized = image.resize((size, size), self._image.Resampling.BILINEAR)
         gray = torch.frombuffer(bytearray(resized.tobytes()), dtype=torch.uint8).reshape(size, size)
-        pixels = gray.to(torch.float32).div_(255).expand(1, 3, size, size).contiguous()
+        pixels = gray.to(device=self._sam.device, dtype=torch.float32).div_(255)
+        pixels = pixels.expand(1, 3, size, size).contiguous()
         prompts = {}
         sx, sy = size / width, size / height
         # HF SAM adds 0.5 to both prompt types. Rescale centers and half-open edges

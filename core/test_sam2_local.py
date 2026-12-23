@@ -237,6 +237,56 @@ class Sam21IntegrationTests(unittest.TestCase):
                 order = sorted(range(3), key=lambda i: -output.iou_scores[0, 0, i].item())
                 self.assertEqual(result.masks, tuple(tuple(map(tuple, masks[i].tolist())) for i in order))
 
+    def test_explicit_cpu_and_invalid_device(self):
+        adapter = Sam21LocalAdapter(SELECTION, self.directory, device="cpu")
+        self.assertEqual(adapter._model.device.type, "cpu")
+        self.assertEqual(adapter._model.dtype, self.torch.float32)
+        with self.assertRaisesRegex(ModelUnavailableError, "cpu.*cuda"):
+            Sam21LocalAdapter(SELECTION, self.directory, device="cuda:0")
+
+    def test_cuda_unavailable_and_transfer_oom(self):
+        from transformers import Sam2Model
+
+        with patch.object(self.torch.cuda, "is_available", return_value=False):
+            with self.assertRaisesRegex(ModelUnavailableError, "CUDA is unavailable"):
+                Sam21LocalAdapter(SELECTION, self.directory, device="cuda")
+
+        with (
+            patch.object(self.torch.cuda, "is_available", return_value=True),
+            patch.object(Sam2Model, "to", side_effect=self.torch.cuda.OutOfMemoryError("synthetic OOM")) as move,
+        ):
+            with self.assertRaisesRegex(ModelUnavailableError, "synthetic OOM") as error:
+                Sam21LocalAdapter(SELECTION, self.directory, device="cuda")
+            move.assert_called_once_with(device="cuda", dtype=self.torch.float32)
+            self.assertIsNone(error.exception.__context__)
+
+    def test_cuda_inference_oom_releases_model_without_cpu_retry(self):
+        adapter = Sam21LocalAdapter(SELECTION, self.directory, device="cpu")
+        adapter._device = "cuda"
+        with patch.object(adapter, "_predict", side_effect=self.torch.cuda.OutOfMemoryError("synthetic OOM")) as run:
+            with self.assertRaisesRegex(ModelUnavailableError, "synthetic OOM") as error:
+                adapter.predict(self.request)
+            self.assertIsNone(error.exception.__context__)
+            self.assertIsNone(adapter._model)
+            with self.assertRaises(ModelUnavailableError):
+                adapter.predict(self.request)
+            run.assert_called_once_with(self.request)
+
+    def test_cuda_position_embeddings_are_not_held_by_the_shared_cache(self):
+        from transformers import Sam2Model
+
+        torch = self.torch
+        with (
+            patch.object(torch.cuda, "is_available", return_value=True),
+            patch.object(Sam2Model, "to", autospec=True, side_effect=lambda model, **options: model),
+        ):
+            adapter = Sam21LocalAdapter(SELECTION, self.directory, device="cuda")
+        position_encoding = adapter._model.vision_encoder.neck.position_encoding
+        args = (torch.Size((1, 32, 4, 4)), torch.device("cpu"), torch.float32)
+        first, second = position_encoding(*args), position_encoding(*args)
+        torch.testing.assert_close(first, second)
+        self.assertTrue(first is not second, "position embeddings must not use the shared cache")
+
     def test_ranked_independent_masks_keep_holes_overlap_and_ties(self):
         torch = self.torch
         from transformers.models.sam2.modeling_sam2 import Sam2ImageSegmentationOutput
