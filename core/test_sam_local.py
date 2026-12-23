@@ -89,7 +89,12 @@ class LocalFilesTests(unittest.TestCase):
         for symlink in (False, True):
             with self.subTest(symlink=symlink):
                 if symlink:
-                    weights.symlink_to("pytorch_model.bin")
+                    try:
+                        weights.symlink_to("pytorch_model.bin")
+                    except OSError as exc:
+                        if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                            raise
+                        self.skipTest("Windows symlink creation requires Developer Mode or permission")
                 with self.assertRaisesRegex(ModelUnavailableError, "model.safetensors"):
                     SamLocalAdapter(ModelSelection(BASE), base_dir=self.directory)
 

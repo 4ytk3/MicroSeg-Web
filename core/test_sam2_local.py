@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -123,10 +124,16 @@ class Sam21ValidationTests(unittest.TestCase):
                 extra.touch()
                 self.rejected(name)
                 extra.unlink()
-        weights = self.directory / "model.safetensors"
-        weights.unlink()
-        weights.symlink_to(self.directory / "config.json")
-        self.rejected("model.safetensors")
+        with self.subTest(symlink=True):
+            weights = self.directory / "model.safetensors"
+            weights.unlink()
+            try:
+                weights.symlink_to(self.directory / "config.json")
+            except OSError as exc:
+                if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Windows symlink creation requires Developer Mode or permission")
+            self.rejected("model.safetensors")
 
     def test_rejects_incompatible_config(self):
         for changes, message in (

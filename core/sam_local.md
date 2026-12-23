@@ -84,6 +84,8 @@ suggestions = suggest_masks(request, model=selection, adapter=adapter, current_r
 
 ## 検証範囲
 
+Windows でシンボリックリンクの作成権限がない場合（WinError 1314）は、リンク拒否の検査だけをスキップします。
+
 ```sh
 python3.12 -B -m unittest discover -s core
 # MODEL_ENV は推論依存パッケージを用意した仮想環境のパス
