@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 import struct
 import zlib
 from urllib.parse import urlsplit
@@ -94,7 +95,7 @@ def run():
                 button.click()
             chooser.value.set_files({"name": filename, "mimeType": "image/png", "buffer": body})
 
-        choose(a.get_by_role("button", name="Open image"), "synthetic-a.png", source_a)
+        choose(a.get_by_role("button", name="Open image"), "=1+1,synthetic-a.png", source_a)
         expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 160)
         expect(page.get_by_text("16 bit", exact=True)).to_be_visible()
         a.locator(".viewport").hover()
@@ -148,8 +149,39 @@ def run():
         def select(field, number):
             return field.get_by_role("button", name=f"Polygon {number}", exact=True)
 
+        def download(button, filename_pattern):
+            with page.expect_download() as event:
+                button.click()
+            result = event.value
+            assert re.fullmatch(filename_pattern, result.suggested_filename), result.suggested_filename
+            assert result.failure() is None
+            return result.suggested_filename, result.path().read_bytes()
+
+        def assert_mask(body, width, height, inside):
+            assert body.startswith(b"\x89PNG\r\n\x1a\n")
+            actual = page.evaluate("""async bytes => {
+                const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type: 'image/png'}));
+                const canvas = document.createElement('canvas');
+                canvas.width = image.width;
+                canvas.height = image.height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(image, 0, 0);
+                image.close();
+                return [canvas.width, canvas.height, Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data)];
+            }""", list(body))
+            expected = []
+            for y in range(height):
+                for x in range(width):
+                    v = 255 if inside(x, y) else 0
+                    expected.extend([v, v, v, 255])
+            assert actual[:2] == [width, height]
+            assert actual[2] == expected, "The downloaded mask differs from the source-pixel fixture"
+
+        csv_a = a.get_by_role("button", name="Download CSV", exact=True)
+        expect(csv_a).to_be_disabled()
         rectangle = [(4, 3), (14, 3), (14, 9), (4, 9)]
         draw(a, rectangle)
+        expect(csv_a).to_be_disabled()
         a.locator(".viewport").press("Enter")
         expect(a.get_by_text("60 px²", exact=True)).to_have_count(2)
         calibration_a = a.get_by_role("textbox", name="Calibration (nm/px)")
@@ -245,6 +277,49 @@ def run():
         overlay_button.click()
         expect(a.locator(".polygon-overlay")).to_be_visible()
 
+        draw(a, [(8, 4), (12, 4), (8, 8)])
+        a.get_by_role("button", name="Commit polygon").click()
+        third_row = a.get_by_role("group", name="Polygon 3", exact=True)
+        expect(third_row.get_by_text("10 pixels", exact=True)).to_be_visible()
+        expect(a.get_by_text("280 nm²", exact=True)).to_be_visible()
+        a.get_by_role("button", name="Zoom in").click()
+        overlay_button.click()
+
+        csv_name = r"microseg-A-polygons-[a-f0-9-]+\.csv"
+        header = b"schema_version,polygon_id,pixel_count,pixel_area_unit,calibrated_area,calibrated_area_unit,scale_nm_per_px\r\n"
+        first_csv, body = download(csv_a, csv_name)
+        assert body == header + b"1,2,60,px^2,240,nm^2,2\r\n1,3,10,px^2,40,nm^2,2\r\n"
+        for value in ["", "=1+1", "1e308", "1e-308"]:
+            calibration_a.fill(value)
+            name, body = download(csv_a, csv_name)
+            assert name != first_csv
+            assert body == header + b"1,2,60,px^2,,,\r\n1,3,10,px^2,,,\r\n"
+        calibration_a.fill("2")
+
+        mask_a3 = third_row.get_by_role("button", name="Download mask PNG for Polygon 3", exact=True)
+        page.evaluate("""() => {
+            window.originalToBlob = HTMLCanvasElement.prototype.toBlob;
+            HTMLCanvasElement.prototype.toBlob = callback => callback(null);
+        }""")
+        mask_a3.click()
+        expect(a.get_by_role("alert")).to_contain_text("Could not prepare the download.")
+        page.evaluate("""() => {
+            HTMLCanvasElement.prototype.toBlob = window.originalToBlob;
+            delete window.originalToBlob;
+        }""")
+        mask_name = r"microseg-A-polygon-3-mask-[a-f0-9-]+\.png"
+        first_mask, body = download(mask_a3, mask_name)
+        expect(a.get_by_role("alert")).to_have_count(0)
+        assert_mask(body, 160, 120, lambda x, y: x >= 8 and y >= 4 and x + y <= 15)
+        second_mask, _ = download(mask_a3, mask_name)
+        assert first_mask != second_mask
+        mask_a1 = first_row.get_by_role("button", name="Download mask PNG for Polygon 1", exact=True)
+        _, body = download(mask_a1, r"microseg-A-polygon-1-mask-[a-f0-9-]+\.png")
+        assert_mask(body, 160, 120, lambda x, y: 3 <= y < 9 and 4 <= x and x + 0.5 <= 14 + (y - 2.5) / 2)
+        mask_a2 = a.get_by_role("button", name="Download mask PNG for Polygon 2", exact=True)
+        _, body = download(mask_a2, r"microseg-A-polygon-2-mask-[a-f0-9-]+\.png")
+        assert_mask(body, 160, 120, lambda x, y: 6 <= x < 16 and 3 <= y < 9)
+
         page.set_viewport_size({"width": 390, "height": 750})
         page.get_by_role("button", name="Compare").click()
         page.get_by_role("button", name="Field B").click()
@@ -266,6 +341,12 @@ def run():
         keyboard.press("Enter")
         calibration_b.fill("3")
         expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
+        _, body = download(b.get_by_role("button", name="Download CSV", exact=True),
+                           r"microseg-B-polygons-[a-f0-9-]+\.csv")
+        assert body == header + b"1,1,60,px^2,540,nm^2,3\r\n"
+        _, body = download(b.get_by_role("button", name="Download mask PNG for Polygon 1", exact=True),
+                           r"microseg-B-polygon-1-mask-[a-f0-9-]+\.png")
+        assert_mask(body, 96, 144, lambda x, y: 48 <= x < 58 and 72 <= y < 78)
         b.get_by_role("button", name="Zoom in").click()
         expect(b.locator(".zoom-value")).to_have_text("125%")
         choose(page.get_by_role("button", name="Replace image"), "invalid.tif", b"invalid")
@@ -288,6 +369,10 @@ def run():
         expect(japanese_b.locator(".active-label")).to_contain_text("操作中")
         expect(page.get_by_role("button", name="画像を差し替え")).to_be_visible()
         expect(japanese_b.get_by_role("button", name="ポリゴンを追加")).to_be_visible()
+        expect(japanese_b.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_disabled()
+        japanese_a = page.get_by_role("region", name="視野 A", exact=True)
+        expect(japanese_a.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
+        expect(japanese_a.get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
         save_ja = page.get_by_role("button", name="セッションを保存", exact=True)
         load_ja = page.get_by_role("button", name="セッションを読み込む", exact=True)
@@ -298,6 +383,7 @@ def run():
         page.get_by_role("button", name="Field A", exact=True).click()
         save = page.get_by_role("button", name="Save session", exact=True)
         load = page.get_by_role("button", name="Load session", exact=True)
+        select(a, 1).click()
         save_names = []
         for _ in range(2):
             with page.expect_download() as download:
@@ -315,7 +401,53 @@ def run():
                 load.click()
             chooser.value.set_files({"name": "session.json", "mimeType": "application/json", "buffer": body})
 
+        # Chromium denies downloads in this context. The application can only
+        # observe that it requested the download.
+        blocked = browser.new_context(accept_downloads=False)
+        blocked.route("**/*", fulfill)
+        blocked_page = blocked.new_page()
+        blocked_page.set_default_timeout(5000)
+        blocked_page.goto(f"{ORIGIN}/#token={TOKEN}")
+        blocked_page.get_by_role("button", name="EN", exact=True).click()
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Open image", exact=True).click()
+        chooser.value.set_files({"name": "blocked-original.png", "mimeType": "image/png", "buffer": source_a})
+        blocked_calibration = blocked_page.get_by_role("textbox", name="Calibration (nm/px)")
+        blocked_calibration.fill("11")
+        with blocked_page.expect_download() as canceled:
+            blocked_page.get_by_role("button", name="Save session", exact=True).click()
+        assert canceled.value.failure() is not None
+        assert blocked_page.evaluate("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))") is False
+        expect(blocked_page.get_by_role("status")).to_have_text("Session download requested.")
+        blocked_page.get_by_role("button", name="JA", exact=True).click()
+        expect(blocked_page.get_by_role("status")).to_have_text("セッションのダウンロードを要求しました。")
+        blocked_page.get_by_role("button", name="EN", exact=True).click()
+
+        blocked_page.once("dialog", lambda dialog: dialog.dismiss())
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Load session", exact=True).click()
+        chooser.value.set_files({"name": "session.json", "mimeType": "application/json", "buffer": sidecar})
+        expect(blocked_page.get_by_role("status")).to_have_text("Session load canceled.")
+        expect(blocked_calibration).to_have_value("11")
+
+        blocked_page.once("dialog", lambda dialog: dialog.dismiss())
+        with blocked_page.expect_file_chooser() as chooser:
+            blocked_page.get_by_role("button", name="Replace image", exact=True).click()
+        chooser.value.set_files({"name": "blocked-replacement.png", "mimeType": "image/png", "buffer": same_size})
+        expect(blocked_page.get_by_role("status")).to_have_text("Image replacement canceled.")
+        expect(blocked_calibration).to_have_value("11")
+        expect(blocked_page.get_by_role("img")).to_have_attribute("alt", "blocked-original.png")
+        blocked.close()
+
+        unload_dialogs = []
+
+        def accept_reload(dialog):
+            unload_dialogs.append(dialog.type)
+            dialog.accept()
+
+        page.once("dialog", accept_reload)
         page.reload()
+        assert unload_dialogs == ["beforeunload"]
         page.get_by_role("button", name="EN", exact=True).click()
         choose(a.get_by_role("button", name="Open image"), "renamed-original.png", source_a)
         load_json(sidecar)
@@ -324,7 +456,8 @@ def run():
         expect(select(a, 1)).to_have_attribute("aria-pressed", "true")
         expect(first_row.get_by_role("button", name="Exclude")).to_have_attribute("aria-pressed", "true")
         expect(a.locator(".polygon-line").first).to_have_attribute("points", "4,3 14,3 17,9 4,9")
-        expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
+        expect(a.get_by_text("280 nm²", exact=True)).to_be_visible()
+        expect(select(a, 3)).to_be_visible()
         expect(a.get_by_role("button", name="Undo", exact=True)).to_be_disabled()
 
         draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
@@ -344,7 +477,7 @@ def run():
         expect(a.locator(".polygon-draft")).to_have_count(0)
         draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
         a.get_by_role("button", name="Commit polygon").click()
-        expect(select(a, 3)).to_have_attribute("aria-pressed", "true")
+        expect(select(a, 4)).to_have_attribute("aria-pressed", "true")
 
         # Hold the existing Web Crypto call to control the order of real UI events.
         def hold_digest():
@@ -375,7 +508,7 @@ def run():
         release_digest()
         expect(conflict).to_be_visible()
         expect(calibration_a).to_have_value("8")
-        expect(select(a, 3)).to_be_visible()
+        expect(select(a, 4)).to_be_visible()
 
         downloads = []
         page.on("download", lambda event: downloads.append(event.suggested_filename))
@@ -442,7 +575,10 @@ def run():
         expect(calibration_a).to_have_value("7")
         assert page.evaluate("localStorage.length") == 0
         assert page.evaluate("sessionStorage.length") == 1
-        assert requests == [source_a, source_b, b"invalid", b"invalid", source_a, source_a, same_size, same_size, same_size]
+        assert requests == [
+            source_a, source_b, b"invalid", b"invalid", source_a,
+            source_a, same_size, source_a, same_size, same_size, same_size,
+        ]
         assert not errors, errors
         browser.close()
     print("Viewer browser smoke passed")

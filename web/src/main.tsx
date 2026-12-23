@@ -197,8 +197,8 @@ function App() {
       const json = await encodeSession(request.image, request.editor);
       if (!sessionUnchanged(request)) return;
       downloadSession(json);
-      setField(request.id, previous => ({ ...previous, cleanEditor: request.editor }));
-      finishSession(request, { key: 'sessionSaved' });
+      // The browser can cancel the download after this request.
+      finishSession(request, { key: 'sessionDownloadRequested' });
     } catch (error) {
       sessionFailed(request, error);
     }

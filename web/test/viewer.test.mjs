@@ -208,3 +208,48 @@ test('session rejects hostile schema, geometry and resource usage before restori
   await assert.rejects(encodeSession(image, { ...newEditor(), draft: [] }), { code: 'sessionDraft' });
   await assert.rejects(encodeSession(image, { ...newEditor(), calibration: '0' }), { code: 'sessionCalibration' });
 });
+
+test('raster spans cover exactly the measured source centers in either scan direction', async () => {
+  const { measurePolygon, rasterizePolygon } = await polygonModule();
+  for (const [vertices, width, height, inside] of [
+    [points([0, 0], [4, 0], [0, 4]), 4, 4, (x, y) => x + y <= 3],
+    [points([0, 0], [1, 0], [1, 99]), 2, 99, (x, y) => x === 0 && y <= 49],
+    [points([0, 0], [4, 0], [4, 4], [2, 2], [0, 4]), 4, 4,
+      (x, y) => y <= Math.max(x, 3 - x)],
+  ]) {
+    const actual = new Uint8Array(width * height);
+    const pixels = rasterizePolygon(vertices, width, height, (x, y, runWidth, runHeight) => {
+      for (let row = y; row < y + runHeight; row++) {
+        for (let col = x; col < x + runWidth; col++) actual[row * width + col]++;
+      }
+    });
+    const expected = actual.map((_, index) => Number(inside(index % width, Math.floor(index / width))));
+    assert.deepEqual(actual, expected);
+    assert.equal(pixels, expected.reduce((sum, pixel) => sum + pixel, 0));
+    assert.equal(pixels, measurePolygon(vertices, width, height));
+  }
+  assert.equal(rasterizePolygon(points([0, 0], [1, 0], [2, 0]), 4, 4, assert.fail), null);
+});
+
+test('CSV uses only fixed fields, skips excluded rows, and blanks unavailable calibration', async () => {
+  const { polygonCsv } = await import('../src/polygonExport.ts');
+  const rows = [{ id: 1, pixels: 60, excluded: false }, { id: 2, pixels: 20, excluded: true },
+    { id: 3, pixels: 0, excluded: false }];
+  const header = 'schema_version,polygon_id,pixel_count,pixel_area_unit,calibrated_area,calibrated_area_unit,scale_nm_per_px';
+  assert.equal(polygonCsv(rows, 2), `${header}\r\n1,1,60,px^2,240,nm^2,2\r\n1,3,0,px^2,0,nm^2,2\r\n`);
+  for (const scale of [null, NaN, Infinity, 0, -2, 1e308, 1e-308, '=1+1']) {
+    assert.equal(polygonCsv(rows.slice(0, 2), scale), `${header}\r\n1,1,60,px^2,,,\r\n`);
+  }
+  for (const invalid of [{ id: '=1+1' }, { pixels: '+1' }, { pixels: Infinity }, { id: -1 }]) {
+    assert.throws(() => polygonCsv([{ ...rows[0], ...invalid }], 2), TypeError);
+  }
+});
+
+test('mask dimensions are bounded before allocating a canvas', async () => {
+  const { maskSizeSupported } = await import('../src/polygonExport.ts');
+  assert.equal(maskSizeSupported(4000, 4000), true);
+  assert.equal(maskSizeSupported(16_384, 1), true);
+  for (const [width, height] of [[4000, 4001], [1, 16_385], [16_385, 1], [0, 1], [1, 1.5], [Infinity, 1]]) {
+    assert.equal(maskSizeSupported(width, height), false);
+  }
+});

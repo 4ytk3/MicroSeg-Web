@@ -1,5 +1,7 @@
 import type { Copy } from './copy';
 import { editPolygons, parseCalibration, type EditorState, type Polygon } from './polygon';
+import { calibratedArea } from './polygonExport';
+import { PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
 
 type Props = {
   id: string;
@@ -23,8 +25,8 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
   function area(pixels: number) {
     if (calibration === null) return <span>{count.format(pixels)} px²</span>;
     if (invalidCalibration) return <span>—</span>;
-    const converted = pixels * calibration * calibration;
-    if (!Number.isFinite(converted) || (converted === 0 && pixels > 0)) {
+    const converted = calibratedArea(pixels, calibration);
+    if (converted === null) {
       return <span title={t.areaUnavailable}>{t.areaUnavailable}</span>;
     }
     const format = converted >= 1e9 || (converted > 0 && converted < 1e-4) ? scientific : number;
@@ -49,10 +51,12 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
           <span>{count.format(total)} {t.pixels}</span>
           <span>{t.area} {area(total)}</span>
         </div>
+        <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
+          polygons={editor.polygons} scale={calibration} />
         {invalidCalibration && <span id={`calibration-error-${id}`} className="error">{t.calibrationError}</span>}
       </div>
       {polygons.length > 0 && <ul className="polygon-list" aria-label={t.polygons}>
-        {polygons.map(polygon => {
+        {polygons.map((polygon, index) => {
           const name = `${t.polygon} ${count.format(polygon.id)}`;
           return <li key={polygon.id} data-selected={editor.selected === polygon.id}>
             <div className="polygon-row" role="group" aria-label={name}>
@@ -71,6 +75,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
                 <button disabled={drawing} onClick={() => change(old => editPolygons(old,
                   old.polygons.filter(item => item.id !== polygon.id),
                   old.selected === polygon.id ? null : old.selected))}>{t.remove}</button>
+                <PolygonMaskExport field={id} lang={lang} disabled={drawing} polygon={editor.polygons[index]} name={name} />
               </div>
             </div>
           </li>;
