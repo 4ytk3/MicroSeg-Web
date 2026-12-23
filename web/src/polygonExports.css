@@ -1,0 +1,18 @@
+.polygon-export-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.polygon-export-control > button {
+  min-height: 28px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.polygon-export-control > button:disabled { opacity: .55; cursor: default; }
+.polygon-export-error {
+  color: var(--warning);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

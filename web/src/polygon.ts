@@ -21,6 +21,12 @@ function intersects(a: Point, b: Point, c: Point, d: Point) {
 }
 
 export function measurePolygon(points: Point[], width: number, height: number): number | null {
+  return rasterizePolygon(points, width, height);
+}
+
+type FillSpan = (x: number, y: number, width: number, height: number) => void;
+
+export function rasterizePolygon(points: Point[], width: number, height: number, fillSpan?: FillSpan): number | null {
   const n = points.length;
   if (n < 3 || points.some(({ x, y }) => !Number.isInteger(x) || !Number.isInteger(y)
     || x < 0 || y < 0 || x > width || y > height)) return null;
@@ -58,7 +64,12 @@ export function measurePolygon(points: Point[], width: number, height: number): 
     }
     crossings.sort((a, b) => a - b);
     for (let i = 0; i < crossings.length; i += 2) {
-      pixels += Math.floor(crossings[i + 1] - 0.5) - Math.ceil(crossings[i] - 0.5) + 1;
+      const first = Math.ceil(crossings[i] - 0.5);
+      const length = Math.floor(crossings[i + 1] - 0.5) - first + 1;
+      if (length === 0) continue;
+      pixels += length;
+      if (transpose) fillSpan?.(y, first, 1, length);
+      else fillSpan?.(first, y, length, 1);
     }
   }
   return pixels;
