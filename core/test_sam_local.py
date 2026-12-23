@@ -89,7 +89,12 @@ class LocalFilesTests(unittest.TestCase):
         for symlink in (False, True):
             with self.subTest(symlink=symlink):
                 if symlink:
-                    weights.symlink_to("pytorch_model.bin")
+                    try:
+                        weights.symlink_to("pytorch_model.bin")
+                    except OSError as exc:
+                        if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                            raise
+                        self.skipTest("Windows symlink creation requires Developer Mode or permission")
                 with self.assertRaisesRegex(ModelUnavailableError, "model.safetensors"):
                     SamLocalAdapter(ModelSelection(BASE), base_dir=self.directory)
 
@@ -169,6 +174,44 @@ class SamIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(mask), request.image.height)
                     self.assertTrue(all(len(row) == request.image.width for row in mask))
                     self.assertLessEqual({value for row in mask for value in row}, {0, 1})
+
+    def test_explicit_cpu_and_invalid_device(self):
+        adapter = self.load(device="cpu")
+        self.assertEqual(adapter._sam.device.type, "cpu")
+        self.assertEqual(adapter._sam.dtype, self.torch.float32)
+        with self.assertRaisesRegex(ModelUnavailableError, "cpu.*cuda"):
+            self.load(device="cuda:0")
+
+    def test_cuda_unavailable_and_transfer_oom(self):
+        from transformers import SamModel
+
+        with patch.object(self.torch.cuda, "is_available", return_value=False):
+            with self.assertRaisesRegex(ModelUnavailableError, "CUDA is unavailable"):
+                self.load(device="cuda")
+
+        with (
+            patch.object(self.torch.cuda, "is_available", return_value=True),
+            patch.object(SamModel, "to", side_effect=self.torch.cuda.OutOfMemoryError("synthetic OOM")) as move,
+        ):
+            with self.assertRaisesRegex(ModelUnavailableError, "synthetic OOM") as error:
+                self.load(device="cuda")
+            move.assert_called_once_with(device="cuda", dtype=self.torch.float32)
+            self.assertIsNone(error.exception.__context__)
+
+    def test_cuda_inference_oom_releases_model_without_cpu_retry(self):
+        adapter = self.load(device="cpu")
+        adapter._device = "cuda"
+        with (
+            patch.object(self.torch, "autocast"),
+            patch.object(adapter, "_predict", side_effect=self.torch.cuda.OutOfMemoryError("synthetic OOM")) as run,
+        ):
+            with self.assertRaisesRegex(ModelUnavailableError, "synthetic OOM") as error:
+                adapter.predict(self.request)
+            self.assertIsNone(error.exception.__context__)
+            self.assertIsNone(adapter._sam)
+            with self.assertRaises(ModelUnavailableError):
+                adapter.predict(self.request)
+            run.assert_called_once_with(self.request)
 
     def test_cpu_forward_with_tuple_output_config(self):
         expected = self.suggest(self.load(), self.request)

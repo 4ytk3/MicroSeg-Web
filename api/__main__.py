@@ -17,6 +17,7 @@ def configured_adapters(argv: list[str] | None = None) -> dict[str, LocalAdapter
     parser.add_argument("--sam", nargs=3, metavar=("DIR", "VERSION", "CHECKPOINT"))
     parser.add_argument("--sam-lora", nargs=2, metavar=("DIR", "CHECKPOINT"))
     parser.add_argument("--sam21", nargs=2, metavar=("DIR", "CHECKPOINT"))
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args(argv)
     if args.sam_lora and not args.sam:
         parser.error("--sam-lora requires --sam")
@@ -29,16 +30,18 @@ def configured_adapters(argv: list[str] | None = None) -> dict[str, LocalAdapter
             if args.sam_lora:
                 lora_directory, lora_checkpoint = args.sam_lora
                 selection = ModelSelection(base, LoRA(lora_checkpoint, base))
-                adapters["sam"] = SamLocalAdapter(selection, base_dir=directory, adapter_dir=lora_directory)
+                adapters["sam"] = SamLocalAdapter(
+                    selection, base_dir=directory, adapter_dir=lora_directory, device=args.device,
+                )
             else:
-                adapters["sam"] = SamLocalAdapter(ModelSelection(base), base_dir=directory)
+                adapters["sam"] = SamLocalAdapter(ModelSelection(base), base_dir=directory, device=args.device)
         except (ValueError, ModelUnavailableError):
             print("Local model unavailable: sam", file=sys.stderr)
     if args.sam21:
         try:
             directory, checkpoint = args.sam21
             selection = ModelSelection(ModelIdentity("SAM 2", "2.1", checkpoint))
-            adapters["sam2.1"] = Sam21LocalAdapter(selection, directory)
+            adapters["sam2.1"] = Sam21LocalAdapter(selection, directory, device=args.device)
         except (ValueError, ModelUnavailableError):
             print("Local model unavailable: sam2.1", file=sys.stderr)
     return adapters

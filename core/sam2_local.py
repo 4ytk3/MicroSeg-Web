@@ -50,7 +50,9 @@ def _require_builtin_config(data: dict | list) -> None:
 def _validate_bundle(directory: Path, selection: ModelSelection) -> tuple[dict, dict]:
     if not directory.is_absolute():
         raise ValueError("provide an absolute path to a trusted local directory")
-    if directory.resolve(strict=True) != directory or not directory.is_dir():
+    if not directory.is_dir():
+        raise ValueError("provide an existing local directory")
+    if directory.resolve(strict=True) != directory:
         raise ValueError("provide a resolved local directory without symlinks")
     expected_files = _ARTIFACTS | {_PROVENANCE}
     for path in directory.iterdir():
@@ -125,9 +127,11 @@ def _check_version(config: dict, tensor_names: set[str]) -> None:
 
 
 class Sam21LocalAdapter(LocalAdapter):
-    """Load one trusted single-file SAM 2.1 checkpoint and run CPU image inference."""
+    """Load a trusted SAM 2.1 checkpoint for FP32 image inference on CPU or CUDA."""
 
-    def __init__(self, selection: ModelSelection, directory: str | Path):
+    def __init__(self, selection: ModelSelection, directory: str | Path, *, device: str = "cpu"):
+        if device not in ("cpu", "cuda"):
+            raise ModelUnavailableError("device must be cpu or cuda")
         if selection.lora is not None:
             raise ModelUnavailableError("SAM 2.1 local inference does not support LoRA")
         if selection.base.family != "SAM 2":
@@ -137,18 +141,26 @@ class Sam21LocalAdapter(LocalAdapter):
         directory = Path(directory)
         try:
             config, processor = _validate_bundle(directory, selection)
-            self._load(directory, config, processor)
-        except ModelUnavailableError:
-            raise
+            self._load(directory, config, processor, device)
+            self._selection = selection
+            self._device = device
+            return
+        except OSError:
+            message = "local SAM 2.1 checkpoint unavailable: could not access the local directory or its files"
         except Exception as exc:
-            raise ModelUnavailableError(f"local SAM 2.1 checkpoint unavailable: {exc}") from exc
-        self._selection = selection
+            message = f"local SAM 2.1 checkpoint unavailable: {exc}"
+            if device != "cuda":
+                if isinstance(exc, ModelUnavailableError):
+                    raise
+                raise ModelUnavailableError(message) from exc
+        # Do not retain the loading frame and its potentially partially moved model.
+        raise ModelUnavailableError(message)
 
     @property
     def model(self) -> ModelSelection:
         return self._selection
 
-    def _load(self, directory: Path, config: dict, processor: dict) -> None:
+    def _load(self, directory: Path, config: dict, processor: dict, device: str) -> None:
         try:
             import torch
             from PIL import Image
@@ -157,44 +169,62 @@ class Sam21LocalAdapter(LocalAdapter):
         except ImportError as exc:
             raise ModelUnavailableError("SAM 2.1 inference dependencies are unavailable") from exc
 
+        if device == "cuda" and not torch.cuda.is_available():
+            raise ValueError("CUDA is unavailable")
         with safe_open(directory / "model.safetensors", framework="pt", device="cpu") as weights:
             _check_version(config, set(weights.keys()))
 
         hf_config = Sam2Config.from_dict(config)
         self._processor = Sam2Processor(Sam2ImageProcessorFast.from_dict(processor))
-        model, loading = Sam2Model.from_pretrained(
-            directory,
-            config=hf_config,
-            local_files_only=True,
-            trust_remote_code=False,
-            use_safetensors=True,
-            use_kernels=False,
-            attn_implementation="eager",
-            output_loading_info=True,
-            dtype=torch.float32,
-        )
+        with torch.device("cpu"):
+            model, loading = Sam2Model.from_pretrained(
+                directory,
+                config=hf_config,
+                local_files_only=True,
+                trust_remote_code=False,
+                use_safetensors=True,
+                use_kernels=False,
+                attn_implementation="eager",
+                output_loading_info=True,
+                dtype=torch.float32,
+            )
         for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"):
             if loading[key]:
                 raise ValueError(f"Sam2Model could not load a complete checkpoint ({key}: {loading[key][:3]})")
-        self._model = model.to("cpu")
+        if device == "cuda":
+            # Transformers 4.57.6 caches the output of this method at class scope.
+            # Bypass that cache for this instance so it cannot retain CUDA tensors.
+            position_encoding = model.vision_encoder.neck.position_encoding
+            position_encoding.forward = position_encoding.forward.__wrapped__.__get__(position_encoding)
+        self._model = model.eval().to(device=device, dtype=torch.float32)
         self._torch = torch
         self._image = Image
 
     def predict(self, request: Request) -> tuple[BinaryMask, ...]:
+        if self._model is None:
+            raise ModelUnavailableError("local SAM 2.1 is unavailable after a CUDA failure")
         try:
             return self._predict(request)
         except Exception as exc:
-            raise ModelUnavailableError(f"local SAM 2.1 inference failed: {exc}") from exc
+            message = f"local SAM 2.1 inference failed: {exc}"
+            if self._device != "cuda":
+                raise ModelUnavailableError(message) from exc
+            self._model = None
+        # Raise outside the handler so the failed forward's tensors aren't retained.
+        raise ModelUnavailableError(message)
 
     def _predict(self, request: Request) -> tuple[BinaryMask, ...]:
         image = request.image
         rgb = self._image.frombytes("L", (image.width, image.height), image.pixels).convert("RGB")
 
         torch = self._torch
-        with torch.inference_mode(), torch.device("cpu"):
-            inputs = self._processor(images=rgb, return_tensors="pt", device="cpu")
+        device = self._model.device
+        with torch.inference_mode(), torch.autocast(self._device, enabled=False):
+            with torch.device("cpu"):
+                inputs = self._processor(images=rgb, return_tensors="pt", device="cpu")
             original_sizes = inputs.pop("original_sizes")
             inputs.pop("reshaped_input_sizes", None)
+            inputs["pixel_values"] = inputs["pixel_values"].to(device=device, dtype=torch.float32)
             height, width = inputs["pixel_values"].shape[-2:]
             scale_x, scale_y = width / image.width, height / image.height
             # The prompt encoder adds 0.5 in model pixels to both points and box corners.
@@ -203,9 +233,9 @@ class Sam21LocalAdapter(LocalAdapter):
                     [(point.x + 0.5) * scale_x - 0.5, (point.y + 0.5) * scale_y - 0.5]
                     for point in request.points
                 ]
-                inputs["input_points"] = torch.tensor([[centers]], dtype=torch.float32)
+                inputs["input_points"] = torch.tensor([[centers]], device=device, dtype=torch.float32)
                 inputs["input_labels"] = torch.tensor(
-                    [[[point.label.value for point in request.points]]], dtype=torch.int64
+                    [[[point.label.value for point in request.points]]], device=device, dtype=torch.int64
                 )
             if request.box is not None:
                 box = request.box
@@ -213,7 +243,7 @@ class Sam21LocalAdapter(LocalAdapter):
                     box.x0 * scale_x - 0.5, box.y0 * scale_y - 0.5,
                     box.x1 * scale_x - 0.5, box.y1 * scale_y - 0.5,
                 ]
-                inputs["input_boxes"] = torch.tensor([[edges]], dtype=torch.float32)
+                inputs["input_boxes"] = torch.tensor([[edges]], device=device, dtype=torch.float32)
             output = self._model(**inputs, multimask_output=True, return_dict=True)
             logits, scores = output.pred_masks, output.iou_scores
             if logits.ndim != 5 or logits.shape[:2] != (1, 1) or scores.shape != logits.shape[:3]:

@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO, StringIO
 import json
-import select
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -133,9 +132,8 @@ launcher.main()
         with ThreadPoolExecutor() as pool:
             first = pool.submit(self.send, prompt(), data.getvalue())
             try:
-                ready, _, _ = select.select([self.server.process.stdout], [], [], 5)
-                self.assertTrue(ready)
-                self.assertEqual(self.server.process.stdout.readline().strip(), "busy")
+                line = self.server.read_stdout_line(timeout=5, expected="the busy marker")
+                self.assertEqual(line.strip(), "busy")
                 self.assert_status(429, self.send(prompt(model="sam2.1")))
             finally:
                 self.server.process.stdin.write("\n")
@@ -172,11 +170,52 @@ class ModelConfigurationTests(unittest.TestCase):
             self.assertEqual(selection.lora.target, selection.base)
             self.assertEqual(selection.lora.checkpoint, "lora")
             self.assertEqual(sam.call_args.kwargs, {
-                "base_dir": "/bundle/base", "adapter_dir": "/bundle/lora",
+                "base_dir": "/bundle/base", "adapter_dir": "/bundle/lora", "device": "cpu",
             })
             sam21.assert_called_once_with(
-                ModelSelection(ModelIdentity("SAM 2", "2.1", "tiny")), "/bundle/sam21",
+                ModelSelection(ModelIdentity("SAM 2", "2.1", "tiny")), "/bundle/sam21", device="cpu",
             )
+
+    def test_cuda_option_selects_both_models_and_rejects_unknown_device(self):
+        from api.__main__ import configured_adapters
+
+        with (
+            patch("api.__main__.SamLocalAdapter") as sam,
+            patch("api.__main__.Sam21LocalAdapter") as sam21,
+            patch("sys.stderr", new_callable=StringIO),
+        ):
+            models = configured_adapters([
+                "--device", "cuda", "--sam", "/bundle/base", "revision-1", "base",
+                "--sam21", "/bundle/sam21", "tiny",
+            ])
+            self.assertEqual(models, {"sam": sam.return_value, "sam2.1": sam21.return_value})
+            self.assertEqual(sam.call_args.kwargs["device"], "cuda")
+            self.assertEqual(sam21.call_args.kwargs["device"], "cuda")
+            with self.assertRaises(SystemExit) as error:
+                configured_adapters(["--device", "gpu"])
+            self.assertEqual(error.exception.code, 2)
+
+    def test_cuda_load_failures_keep_manual_preview(self):
+        code = """
+from api import __main__ as launcher
+from core.inference import ModelUnavailableError
+
+def unavailable(*args, device, **kwargs):
+    assert device == "cuda"
+    raise ModelUnavailableError("synthetic CUDA failure")
+
+launcher.SamLocalAdapter = launcher.Sam21LocalAdapter = unavailable
+launcher.main()
+"""
+        server = Server(ROOT, command=[
+            "-c", code, "--device", "cuda",
+            "--sam", "/bundle/base", "revision-1", "base", "--sam21", "/bundle/sam21", "tiny",
+        ])
+        self.addCleanup(server.close)
+        self.assertEqual(server.preview(encoded("PNG"))[0], 200)
+        for model in ("sam", "sam2.1"):
+            response = server.preview(encoded("PNG"), PATH, **{HEADER: prompt(model=model)})
+            self.assertEqual(response[0], 503, response[2])
 
     def test_unavailable_bundle_leaves_other_model_enabled(self):
         from api.__main__ import configured_adapters
@@ -192,7 +231,7 @@ class ModelConfigurationTests(unittest.TestCase):
             ])
             sam.assert_called_once_with(
                 ModelSelection(ModelIdentity("SAM", "revision-1", "base")),
-                base_dir="/bundle/base",
+                base_dir="/bundle/base", device="cpu",
             )
             self.assertEqual(models, {"sam2.1": sam21.return_value})
             self.assertEqual(stderr.getvalue(), "Local model unavailable: sam\n")

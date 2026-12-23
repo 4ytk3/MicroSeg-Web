@@ -1,6 +1,6 @@
 # 旧版 Hugging Face SAM のローカル推論
 
-`SamLocalAdapter` は `core.inference.LocalAdapter` の CPU 実装です。信頼できるローカルの Hugging Face `SamModel` を単体で、または互換 PEFT LoRA を一つ適用して実行できます。手動計測は引き続き `core.measure` を直接利用でき、追加パッケージは不要です。推論用の依存パッケージはアダプターの生成時に読み込みます。
+`SamLocalAdapter` は信頼できるローカルの Hugging Face `SamModel` を単体で、または互換 PEFT LoRA を一つ適用して実行します。手動計測は引き続き `core.measure` を直接利用でき、追加パッケージは不要です。推論用の依存パッケージはアダプターの生成時に読み込みます。
 
 ## セットアップ
 
@@ -67,7 +67,7 @@ from core.sam_local import SamLocalAdapter
 
 base = ModelIdentity("SAM", "<配布元の版またはリビジョン>", "local-sam-base")
 selection = ModelSelection(base, LoRA("local-sam-lora", base))
-adapter = SamLocalAdapter(selection, base_dir="/trusted/base", adapter_dir="/trusted/lora")
+adapter = SamLocalAdapter(selection, base_dir="/trusted/base", adapter_dir="/trusted/lora", device="cpu")
 
 revision = Revision("sample", 0, 1)
 request = Request(revision, GrayImage(3, 2, bytes([0, 64, 128, 128, 192, 255])), box=Box(0, 0, 3, 2))
@@ -76,11 +76,15 @@ suggestions = suggest_masks(request, model=selection, adapter=adapter, current_r
 
 ベース単体では `ModelSelection(base)` を使い、`adapter_dir` を省略します。上の固定リビジョンは呼び出し例です。画像やプロンプトを更新するアプリでは `current_revision` から呼び出し時点のリビジョンを返します。ファイル、依存関係、モデル互換性、推論出力を検証できなければ `ModelUnavailableError` を返します。
 
+`device` の既定値は `"cpu"` です。CUDA 対応の PyTorch と利用可能な GPU がある環境では `device="cuda"` を指定できます。重みを CPU で検証し、LoRA を適用してから、選択したデバイスへ移します。モデルと浮動小数点入力は float32 を明示し、自動混合精度を無効にします。CUDA が利用できない場合やメモリ不足などで推論に失敗した場合は `ModelUnavailableError` が発生し、CPU での再試行は行いません。CUDA 推論の失敗後はモデルへの参照を解放します。再び推論するにはアダプターを作り直します。
+
 旧版と同じく、8 ビットのグレースケールを RGB の各チャンネルに複製し、入力画像をモデルの正方形サイズ（旧版では 1024）へバイリニア補間して `[0, 1]` に変換します。点のみ、矩形のみ、両方を指定できます。点は選択画素の中心を、矩形は半開区間 `[x0,x1) × [y0,y1)` の辺を、横・縦ごとの倍率で写します。Hugging Face SAM が内部で加える 0.5 を入力座標で補正するため、右端・下端に幅・高さを指定した矩形も画像端に対応します。
 
 候補ごとのロジットを入力の正方形サイズ、次に元画像サイズへバイリニア補間し、ロジットが 0 より大きい画素を前景とします。候補を予測 IoU スコアの降順で返し、同点ではモデル出力順を保ちます。元解像度の二値マスクは候補ごとに独立しており、穴と重複を保持します。スコアそのものは `LocalAdapter` の戻り値に含めません。
 
 ## 検証範囲
+
+Windows でシンボリックリンクの作成権限がない場合（WinError 1314）は、リンク拒否の検査だけをスキップします。
 
 ```sh
 python3.12 -B -m unittest discover -s core
@@ -88,4 +92,4 @@ python3.12 -B -m unittest discover -s core
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 "$MODEL_ENV/bin/python" -B -m unittest discover -s core
 ```
 
-依存パッケージがない場合は対応する統合テストのみスキップします。統合テストはランダム初期化した小型 SAM、PEFT が書き出した非ゼロの LoRA、非正方形の合成グレースケール画像を使い、一時ディレクトリへの保存と CPU での再読み込みを検証します。実重み、実画像、GPU、精度、処理時間、メモリ使用量は未検証です。SAM 2 系、自動抽出、アプリへの配線は対象外です。
+依存パッケージがない場合は対応する統合テストのみスキップします。統合テストはランダム初期化した小型 SAM、PEFT が書き出した非ゼロの LoRA、非正方形の合成グレースケール画像を使い、一時ディレクトリへの保存と CPU での再読み込みを検証します。CUDA の利用不可とメモリ不足は模擬します。実重み、実画像、実 GPU、精度、処理時間、メモリ使用量は未検証です。
