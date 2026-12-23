@@ -41,6 +41,24 @@ class DocsChecks(unittest.TestCase):
         self.write("docs/broken.md", "[missing](no.md#section)\n")
         self.assertIn("docs/broken.md:1", self.check(1))
 
+    def test_nested_parentheses_destination(self):
+        self.write("target(a(b)).md", "")
+        self.write("README.md", "[valid](target(a(b)).md)\n")
+        self.check(0)
+        self.write("README.md", "[broken](missing(a(b)).md)\n")
+        self.assertIn("README.md:1", self.check(1))
+
+    def test_title_on_next_line(self):
+        self.write("target.md", "")
+        self.write("README.md", (
+            '[valid](target.md\n  "title")\n'
+            '`[example](missing.md\n  "title")`\n'
+            '```md\n[example](missing.md\n  "title")\n```\n'
+        ))
+        self.check(0)
+        self.write("README.md", '[broken](missing.md\n  "title")\n')
+        self.assertIn("README.md:1", self.check(1))
+
     def test_trailing_whitespace(self):
         self.write("README.md", "fine\nspaces  \ntab\t\n")
         output = self.check(1)
