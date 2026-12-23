@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO, StringIO
 import json
-import select
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -133,9 +132,8 @@ launcher.main()
         with ThreadPoolExecutor() as pool:
             first = pool.submit(self.send, prompt(), data.getvalue())
             try:
-                ready, _, _ = select.select([self.server.process.stdout], [], [], 5)
-                self.assertTrue(ready)
-                self.assertEqual(self.server.process.stdout.readline().strip(), "busy")
+                line = self.server.read_stdout_line(timeout=5, expected="the busy marker")
+                self.assertEqual(line.strip(), "busy")
                 self.assert_status(429, self.send(prompt(model="sam2.1")))
             finally:
                 self.server.process.stdin.write("\n")

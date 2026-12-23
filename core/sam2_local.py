@@ -50,7 +50,9 @@ def _require_builtin_config(data: dict | list) -> None:
 def _validate_bundle(directory: Path, selection: ModelSelection) -> tuple[dict, dict]:
     if not directory.is_absolute():
         raise ValueError("provide an absolute path to a trusted local directory")
-    if directory.resolve(strict=True) != directory or not directory.is_dir():
+    if not directory.is_dir():
+        raise ValueError("provide an existing local directory")
+    if directory.resolve(strict=True) != directory:
         raise ValueError("provide a resolved local directory without symlinks")
     expected_files = _ARTIFACTS | {_PROVENANCE}
     for path in directory.iterdir():
@@ -143,6 +145,8 @@ class Sam21LocalAdapter(LocalAdapter):
             self._selection = selection
             self._device = device
             return
+        except OSError:
+            message = "local SAM 2.1 checkpoint unavailable: could not access the local directory or its files"
         except Exception as exc:
             message = f"local SAM 2.1 checkpoint unavailable: {exc}"
             if device != "cuda":

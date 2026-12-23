@@ -80,7 +80,23 @@ class Sam21ValidationTests(unittest.TestCase):
 
     def test_rejects_hub_identifier_and_unavailable_directory(self):
         self.rejected("absolute", directory="facebook/sam2.1-hiera-tiny")
-        self.rejected("directory", directory=self.directory / "missing")
+        for path in (self.directory / "missing", self.directory / "config.json"):
+            with self.subTest(name=path.name), patch.object(Path, "resolve", autospec=True) as resolve:
+                self.rejected("directory", directory=path)
+                resolve.assert_not_called()
+
+    def test_os_errors_during_bundle_validation_hide_local_paths(self):
+        for method in ("is_dir", "resolve", "iterdir"):
+            error = PermissionError(13, "synthetic OS detail", str(self.directory))
+            with self.subTest(method=method), patch.object(Path, method, side_effect=error):
+                with self.assertRaisesRegex(ModelUnavailableError, "local directory") as raised:
+                    Sam21LocalAdapter(SELECTION, self.directory)
+                self.assertNotIn(str(self.directory), str(raised.exception))
+                self.assertIsNone(raised.exception.__context__)
+
+    def test_rejects_directory_that_resolves_to_another_path(self):
+        with patch.object(Path, "resolve", return_value=self.directory.parent):
+            self.rejected("without symlinks")
 
     def test_rejects_missing_provenance_and_artifacts(self):
         (self.directory / "provenance.json").unlink()

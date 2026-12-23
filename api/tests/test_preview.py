@@ -1,12 +1,13 @@
 import http.client
 import io
 from pathlib import Path
+from queue import Empty, Queue
 import shutil
 import struct
-import select
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 import unittest
 import zlib
@@ -31,11 +32,9 @@ class Server:
             [sys.executable, "-B", *command], cwd=root,
             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
+        self._stdout_reader = None
         try:
-            ready, _, _ = select.select([self.process.stdout], [], [], 10)
-            if not ready:
-                raise AssertionError("Launcher did not print a URL")
-            url = urlsplit(self.process.stdout.readline().strip())
+            url = urlsplit(self.read_stdout_line(timeout=10, expected="a startup URL").strip())
             if not url.fragment.startswith("token="):
                 raise AssertionError("Launcher did not print a token URL")
             self.token = parse_qs(url.fragment)["token"][0]
@@ -57,13 +56,43 @@ class Server:
             self.close()
             raise
 
+    def read_stdout_line(self, *, timeout, expected):
+        # Windows select() only supports sockets. Read the pipe in a worker and
+        # leave cleanup responsible for unblocking it if the wait times out.
+        result = Queue(maxsize=1)
+
+        def read():
+            try:
+                result.put(self.process.stdout.readline())
+            except Exception as exc:
+                result.put(exc)
+
+        self._stdout_reader = Thread(target=read, daemon=True)
+        self._stdout_reader.start()
+        try:
+            line = result.get(timeout=timeout)
+        except Empty:
+            raise AssertionError(f"Timed out waiting for {expected}") from None
+        if isinstance(line, Exception):
+            raise line
+        if not line:
+            raise AssertionError(f"Launcher closed stdout before printing {expected}")
+        return line
+
     def close(self):
         self.process.terminate()
+        if self._stdout_reader is not None:
+            self._stdout_reader.join(timeout=5)
+            if self._stdout_reader.is_alive():
+                self.process.kill()
+                self._stdout_reader.join(timeout=5)
+                if self._stdout_reader.is_alive():
+                    raise AssertionError("Launcher stdout reader did not stop")
         try:
             return self.process.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            return self.process.communicate()
+            return self.process.communicate(timeout=5)
 
     def request(self, method, path, body=None, headers=None, chunked=False):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -244,19 +273,41 @@ class PreviewTests(unittest.TestCase):
                 self.assert_preview(server.preview(encoded("PNG")), 8, "L")
             finally:
                 server.close()
+
             dist = root / "web" / "dist"
             (dist / "assets").mkdir(parents=True)
             (dist / "index.html").write_text("<main>synthetic</main>", encoding="utf-8")
             (dist / "assets" / "app.js").write_text("void 0", encoding="utf-8")
             private = root / "private.txt"
             private.write_text("outside", encoding="utf-8")
-            (dist / "assets" / "escape").symlink_to(private)
+            escape = dist / "assets" / "escape"
+            symlink_available = True
+            try:
+                escape.symlink_to(private)
+            except OSError as exc:
+                if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                    raise
+                symlink_available = False
             server = Server(root)
             try:
                 self.assertNotEqual(server.token, self.server.token)
-                self.assertEqual(server.request("GET", "/")[2], b"<main>synthetic</main>")
-                self.assertEqual(server.request("GET", "/assets/app.js")[2], b"void 0")
-                for path in ["/assets/escape", "/assets/%2e%2e/%2e%2e/%2e%2e/private.txt"]:
-                    self.assert_error(server.request("GET", path), 404)
+                for path, expected in [("/", b"<main>synthetic</main>"), ("/assets/app.js", b"void 0")]:
+                    status, _, body = server.request("GET", path)
+                    self.assertEqual((status, body), (200, expected))
+                self.assert_error(server.request("GET", "/assets/%2e%2e/%2e%2e/%2e%2e/private.txt"), 404)
+                with self.subTest(path="/assets/escape"):
+                    if not symlink_available:
+                        self.skipTest("Windows symlink creation requires Developer Mode or permission")
+                    self.assert_error(server.request("GET", "/assets/escape"), 404)
             finally:
                 server.close()
+
+    def test_stdout_timeout_allows_server_cleanup(self):
+        server = Server(ROOT)
+        try:
+            with self.assertRaisesRegex(AssertionError, "Timed out waiting for a test marker"):
+                server.read_stdout_line(timeout=0.05, expected="a test marker")
+        finally:
+            server.close()
+        self.assertIsNotNone(server.process.returncode)
+        self.assertTrue(server.process.stdout.closed)
