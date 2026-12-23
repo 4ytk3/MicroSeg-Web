@@ -1,11 +1,11 @@
-from io import BytesIO
+from io import BytesIO, SEEK_END
 from pathlib import Path
 import secrets
 from struct import error as StructError
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from PIL import Image
+from PIL import Image, ImageMath, TiffImagePlugin
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -23,6 +23,26 @@ FORMATS = {
 }
 
 
+def reject_white_is_zero_16bit(data: BytesIO) -> None:
+    # Read the first IFD without opening pixels. Pillow cannot open this
+    # layout in big-endian TIFF and misinterprets it in little-endian TIFF.
+    size = data.seek(0, SEEK_END)
+    data.seek(0)
+    header = data.read(8)
+    if header[2:3] == b"+":
+        header += data.read(8)
+    tags = TiffImagePlugin.ImageFileDirectory_v2(header)
+    if not len(header) <= tags.next < size:
+        raise ValueError("Invalid TIFF directory offset")
+    data.seek(tags.next)
+    # Apply the same cumulative read budget as Pillow's TIFF image loader.
+    tags._tag_data_limit = size
+    tags.load(data)
+    if tags.get(258) == (16,) and tags.get(262) == 0:
+        raise HTTPException(415, "16-bit WhiteIsZero TIFF is unsupported")
+    data.seek(0)
+
+
 def render_preview(data: BytesIO) -> tuple[bytes, int]:
     data.seek(0)
     signature = data.read(8)
@@ -35,6 +55,8 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
     data.seek(0)
 
     try:
+        if format_name == "TIFF":
+            reject_white_is_zero_16bit(data)
         with Image.open(data, formats=[format_name]) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise HTTPException(413, "Image exceeds 16 million pixels")
@@ -53,6 +75,10 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
             elif format_name == "PNG":
                 data.seek(24)
                 depth = 16 if data.read(1) == b"\x10" else 8
+                if depth == 16 and image.mode == "RGB" and "transparency" in image.info:
+                    # Pillow reduces RGB samples to 8 bits before conversion,
+                    # losing the exact 16-bit color-key match.
+                    raise HTTPException(415, "16-bit RGB PNG with tRNS is unsupported")
                 # verify() reads chunk CRCs and requires reopening before decoding.
                 image.verify()
                 # Pillow stops after the IEND header without validating its length or CRC.
@@ -71,8 +97,18 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
                 else:
                     scale = 255 / (high - low)
                     preview = grayscale.point(lambda value: (value - low) * scale).convert("L")
+                if format_name == "PNG" and "transparency" in image.info:
+                    transparent = image.info["transparency"]
+                    alpha = ImageMath.lambda_eval(
+                        lambda images: (images["gray"] != transparent) * 255,
+                        gray=grayscale,
+                    ).convert("L")
+                    preview = preview.convert("RGBA")
+                    preview.putalpha(alpha)
+            elif format_name == "PNG" and image.has_transparency_data:
+                preview = image.convert("RGBA")
             else:
-                preview = image.convert("L" if image.mode in {"1", "L", "LA"} else "RGB")
+                preview = image.convert("L" if image.mode in {"1", "L"} else "RGB")
             preview.info.clear()
             output = BytesIO()
             preview.save(output, format="PNG")

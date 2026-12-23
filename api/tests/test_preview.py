@@ -118,8 +118,7 @@ class PreviewTests(unittest.TestCase):
     def test_formats_and_16_bit_contrast(self):
         for format, mode in [("PNG", "L"), ("PNG", "RGBA"), ("JPEG", "RGB"), ("TIFF", "L")]:
             with self.subTest(format=format, mode=mode):
-                self.assert_preview(self.server.preview(encoded(format, mode)), 8,
-                                    "RGB" if mode in {"RGB", "RGBA"} else "L")
+                self.assert_preview(self.server.preview(encoded(format, mode)), 8, mode)
         for format, mode, endian in [("TIFF", "I;16", "little"),
                                      ("TIFF", "I;16B", "big"), ("PNG", "I;16", "little")]:
             with self.subTest(format=format, endian=endian):
@@ -129,6 +128,42 @@ class PreviewTests(unittest.TestCase):
                 source.save(output, format)
                 pixels = self.assert_preview(self.server.preview(output.getvalue()), 16, "L", (3, 1))
                 self.assertEqual(pixels, [0, 127, 255])
+
+    def test_white_is_zero_tiff(self):
+        for mode in ("I;16", "I;16B"):
+            with self.subTest(mode=mode):
+                output = io.BytesIO()
+                Image.new(mode, (3, 2), 42).save(output, "TIFF", tiffinfo={262: 0})
+                data = output.getvalue()
+                self.assertEqual(data[:2], b"II" if mode == "I;16" else b"MM")
+                self.assert_error(self.server.preview(data), 415)
+                # The same layout with its strip data truncated still fails layout validation.
+                self.assert_error(self.server.preview(data[:-1]), 415)
+        output = io.BytesIO()
+        Image.new("L", (3, 2), 42).save(output, "TIFF", tiffinfo={262: 0})
+        self.assertEqual(self.assert_preview(self.server.preview(output.getvalue()), 8, "L"),
+                         [42] * 6)
+
+    def test_png_preserves_alpha(self):
+        palette = Image.new("P", (1, 1))
+        palette.putpalette([255, 0, 0])
+        for source, options, pixel in [
+            (Image.new("RGBA", (1, 1), (255, 0, 0, 0)), {}, (255, 0, 0, 0)),
+            (palette, {"transparency": b"\x00"}, (255, 0, 0, 0)),
+            (Image.new("RGB", (1, 1), (255, 0, 0)), {"transparency": (255, 0, 0)}, (255, 0, 0, 0)),
+            (Image.new("LA", (1, 1), (42, 127)), {}, (42, 42, 42, 127)),
+        ]:
+            with self.subTest(mode=source.mode):
+                output = io.BytesIO()
+                source.save(output, "PNG", **options)
+                self.assertEqual(self.assert_preview(
+                    self.server.preview(output.getvalue()), 8, "RGBA", (1, 1)), [pixel])
+        output = io.BytesIO()
+        Image.frombytes("I;16", (2, 1), b"\x30\x75\x31\x75").save(
+            output, "PNG", transparency=30000)
+        self.assertEqual(self.assert_preview(
+            self.server.preview(output.getvalue()), 16, "RGBA", (2, 1)),
+            [(0, 0, 0, 0), (255, 255, 255, 255)])
 
     def test_auth_and_origin(self):
         body = encoded("PNG")
