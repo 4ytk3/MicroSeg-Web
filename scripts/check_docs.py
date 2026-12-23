@@ -118,12 +118,13 @@ def inline_links(lines):
 
 def check_file(root, path):
     relative = path.relative_to(root)
+    display_path = relative.as_posix()
     sections = set()
     fence = None
     paragraph = []
     for number, line in enumerate(path.read_text(encoding="utf-8").split("\n") + [""], 1):
         if line != line.rstrip():
-            yield f"{relative}:{number}: trailing whitespace"
+            yield f"{display_path}:{number}: trailing whitespace"
 
         marker = FENCE.match(line)
         if paragraph and (marker or not line.strip()):
@@ -138,7 +139,7 @@ def check_file(root, path):
                     or not target_exists(root, path.parent, target)
                 ):
                     yield (
-                        f"{relative}:{first_line + offset}: "
+                        f"{display_path}:{first_line + offset}: "
                         f"missing relative link target {destination!r}"
                     )
             paragraph.clear()
@@ -160,7 +161,7 @@ def check_file(root, path):
     if relative.parts[:2] == ("docs", "adr"):
         for section in ADR_SECTIONS:
             if section not in sections:
-                yield f"{relative}: missing ADR section {section}"
+                yield f"{display_path}: missing ADR section {section}"
 
 
 def raise_walk_error(error):
