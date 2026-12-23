@@ -3,11 +3,11 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from core import benchmark
 
@@ -78,6 +78,30 @@ class BenchmarkTests(unittest.TestCase):
                 ):
                     benchmark.run("sam", "cuda", 1)
 
+    def test_workspace_io_errors_are_reported_without_paths(self):
+        for phase in ("creation", "cleanup"):
+            private_path = "private/workspace"
+            error = PermissionError(13, "denied", private_path)
+            with (
+                self.subTest(phase=phase),
+                patch.dict(sys.modules, {"torch": MagicMock()}),
+                patch.object(benchmark, "TemporaryDirectory") as directory,
+                patch.object(benchmark, "sam_fixture"),
+                patch.object(benchmark, "measure_device", return_value=({}, ())),
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                if phase == "creation":
+                    directory.side_effect = error
+                else:
+                    directory.return_value.__enter__.return_value = private_path
+                    directory.return_value.__exit__.side_effect = error
+                self.assertEqual(benchmark.main(["--model", "sam", "--device", "cpu"]), 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), "benchmark: I/O failed (PermissionError)\n")
+                if phase == "cleanup":
+                    directory.return_value.__exit__.assert_called_once_with(None, None, None)
+
     @unittest.skipUnless(
         all(find_spec(name) is not None for name in
             ("torch", "transformers", "safetensors", "PIL", "peft", "torchvision")),
@@ -98,6 +122,8 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(report["repeats"], 10)
                 self.assertEqual(report["input"], {"width": 64, "height": 48})
                 self.assertEqual(set(report["devices"]), {"cpu"})
+                self.assertEqual(report["device_order"], ["cpu"])
+                self.assertEqual(report["startup_timing"], "order_dependent")
                 self.assertIsNone(report["comparison"])
                 timing = report["devices"]["cpu"]
                 self.assertIsNone(timing["peak_vram_bytes"])
@@ -106,6 +132,7 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertGreater(timing["warm_ms"]["median"], 0)
                 self.assertGreaterEqual(timing["warm_ms"]["p95"], timing["warm_ms"]["median"])
                 self.assertNotIn("/", result.stdout)
+                self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 import argparse
 from collections.abc import Callable
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
 from functools import partial
 from inspect import signature
@@ -226,6 +226,8 @@ def run(model, device, repeats):
         "model": model,
         "repeats": repeats,
         "input": {"width": request.image.width, "height": request.image.height},
+        "device_order": list(timings),
+        "startup_timing": "order_dependent",
         "devices": timings,
         "comparison": comparison,
     }
@@ -242,10 +244,14 @@ def main(argv=None):
 
     os.environ["HF_HUB_OFFLINE"] = "1"
     try:
-        with redirect_stdout(sys.stderr):
+        # Dependency diagnostics can contain local paths. Emit only our own diagnostics.
+        with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
             report = run(args.model, args.device, args.repeats)
     except BenchmarkError as exc:
         print(f"benchmark: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"benchmark: I/O failed ({type(exc).__name__})", file=sys.stderr)
         return 1
     print(json.dumps(report, allow_nan=False))
     return 0
