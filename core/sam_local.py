@@ -257,7 +257,7 @@ class SamLocalAdapter(LocalAdapter):
             box = request.box
             edges = [box.x0 * sx - 0.5, box.y0 * sy - 0.5, box.x1 * sx - 0.5, box.y1 * sy - 0.5]
             prompts["input_boxes"] = torch.tensor([[edges]], dtype=torch.float32)
-        output = self._sam(pixel_values=pixels, multimask_output=True, **prompts)
+        output = self._sam(pixel_values=pixels, multimask_output=True, return_dict=True, **prompts)
         logits, scores = output.pred_masks, output.iou_scores
         if (
             logits.ndim != 5 or logits.shape[:2] != (1, 1)

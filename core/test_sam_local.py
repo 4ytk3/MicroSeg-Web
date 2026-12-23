@@ -170,6 +170,19 @@ class SamIntegrationTests(unittest.TestCase):
                     self.assertTrue(all(len(row) == request.image.width for row in mask))
                     self.assertLessEqual({value for row in mask for value in row}, {0, 1})
 
+    def test_cpu_forward_with_tuple_output_config(self):
+        expected = self.suggest(self.load(), self.request)
+        path = self.base_dir / "config.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["return_dict"] = False
+        path.write_text(json.dumps(config), encoding="utf-8")
+        write_manifest(self.base_dir, BASE_FILES, model=asdict(BASE))
+
+        adapter = self.load()
+        self.assertIs(adapter._sam.config.return_dict, False)
+        self.assertEqual(len(expected), 3)
+        self.assertEqual(self.suggest(adapter, self.request), expected)
+
     def test_preprocessing_and_independent_score_ordered_candidates(self):
         torch = self.torch
         adapter = self.load()
