@@ -135,3 +135,43 @@ test('full-size brush snapshots are bounded and the latest undo and redo preserv
   assert.equal(editor.polygons[0].mask.pixels[8], 1);
   assert(retained(editor) <= 64 * 1024 * 1024);
 });
+
+test('polygon-only history keeps all edits, including after a mask is added and undone', async () => {
+  const { editPolygons, stepHistory } = await import('../src/polygon.ts');
+  const polygon = { id: 1, excluded: false, pixels: 1, points: [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 2 }] };
+  let editor = { ...newEditor(), polygons: [polygon], selected: 1, nextId: 2 };
+  for (let i = 0; i < 129; i++) editor = editPolygons(editor, [{ ...polygon, excluded: i % 2 === 0 }]);
+  const mask = { width: 3, height: 2, pixels: new Uint8Array(6), pixelCount: 0 };
+  editor = editPolygons(editor, [...editor.polygons, { id: 2, excluded: false, pixels: 0, mask }]);
+  editor = stepHistory(editor, false);
+  assert.equal(editor.past.length, 129);
+  for (let i = 0; i < 129; i++) editor = stepHistory(editor, false);
+  assert.equal(editor.polygons[0].excluded, false);
+  for (let i = 0; i < 129; i++) editor = stepHistory(editor, true);
+  assert.equal(editor.polygons[0].excluded, true);
+});
+
+test('mixed geometry checks annotation count, polygon work and last-mask deletion', async () => {
+  const { preservesSessionGeometry } = await import('../src/session.ts');
+  const source = { ...image, width: 4000, height: 4000 };
+  const mask = { width: 4000, height: 4000, pixels: new Uint8Array(16_000_000), pixelCount: 0 };
+  const annotation = { id: 1, excluded: false, pixels: 0, mask };
+  const small = { id: 2, excluded: false, pixels: 1, points: [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 2 }] };
+  const full = { ...newEditor(), nextId: 129, polygons: [annotation, ...Array.from({ length: 127 },
+    (_, i) => ({ ...small, id: i + 2 }))] };
+  assert.equal(preservesSessionGeometry(source, full, { ...full, nextId: 130,
+    polygons: [...full.polygons, { ...small, id: 129 }] }), false);
+
+  const points = [...Array.from({ length: 253 }, (_, x) => ({ x, y: 0 })),
+    { x: 4000, y: 0 }, { x: 4000, y: 930 }, { x: 0, y: 930 }];
+  const wide = { ...small, points };
+  const before = { ...newEditor(), nextId: 4, polygons: [annotation, wide, { ...wide, id: 3 }] };
+  const expanded = { ...wide, points: points.map((point, i) => i === 254 ? { ...point, y: 1000 } : point) };
+  assert.equal(preservesSessionGeometry(source, before, { ...before,
+    polygons: [annotation, expanded, before.polygons[2]] }), false);
+  const polygonOnly = { ...before, polygons: before.polygons.slice(1) };
+  assert.equal(preservesSessionGeometry(source, before, polygonOnly), true);
+  const json = await encodeSession(source, polygonOnly);
+  assert.equal(JSON.parse(json).version, 1);
+  assert.equal((await loadSession(new Blob([json]), source)).polygons.length, 2);
+});

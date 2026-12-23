@@ -7,6 +7,7 @@ import type { Copy } from './copy';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
 import type { Preview } from './preview';
+import { preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
 
 type Props = {
@@ -43,11 +44,12 @@ function pointString(points: Point[]) {
   return points.map(({ x, y }) => `${x},${y}`).join(' ');
 }
 
-export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor, geometryActivity,
+export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
+  const captured = useRef<{ pointer: number; rect: DOMRectReadOnly } | null>(null);
   const finishVertexOnUnmount = useRef(() => {
     if (drag.current?.kind === 'vertex') geometryActivity(false);
   });
@@ -55,6 +57,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   const [cursor, setCursor] = useState<Point | null>(null);
   const [preview, setPreview] = useState<{ id: number; points: Point[]; pixels: number | null } | null>(null);
   const [invalid, setInvalid] = useState(false);
+  const [sessionLimit, setSessionLimit] = useState(false);
   const scale = image ? fitScale(size.width, size.height, image.width, image.height) : 0;
   const draft = editor.draft;
   const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item);
@@ -91,7 +94,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const node = viewport.current!;
     const wheel = (event: WheelEvent) => {
       if (!scale || event.ctrlKey || event.metaKey) return;
-      if (tools.gesture.current) { event.preventDefault(); return; }
+      if (captured.current) { event.preventDefault(); return; }
       event.preventDefault();
       activate();
       const rect = node.getBoundingClientRect();
@@ -102,7 +105,17 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     };
     node.addEventListener('wheel', wheel, { passive: false });
     return () => node.removeEventListener('wheel', wheel);
-  }, [activate, scale, update, tools.gesture]);
+  }, [activate, scale, update]);
+
+  function changeEditor(change: (old: EditorState) => EditorState) {
+    updateEditor(old => {
+      const next = change(old);
+      if (old.polygons === next.polygons || !image) return next;
+      const allowed = preservesSessionGeometry(image, old, next);
+      setSessionLimit(!allowed);
+      return allowed ? next : old;
+    });
+  }
 
   function boundedPoint(x: number, y: number): Point {
     return {
@@ -119,8 +132,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       && y >= vertexFocusInset && y <= size.height - vertexFocusInset;
   }
 
-  function sourcePoint(clientX: number, clientY: number): Point {
-    const rect = imageNode.current!.getBoundingClientRect();
+  function sourcePoint(clientX: number, clientY: number, rect: DOMRectReadOnly): Point {
     return {
       x: (clientX - rect.left) * image!.width / rect.width,
       y: (clientY - rect.top) * image!.height / rect.height,
@@ -140,18 +152,39 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (dx || dy) update(old => pan(old, dx, dy, scale));
   }
 
-  function draggedPoint(event: PointerEvent<HTMLDivElement>, vertex: Extract<Drag, { kind: 'vertex' }>) {
-    const point = sourcePoint(event.clientX, event.clientY);
+  function draggedPoint(point: Point, vertex: Extract<Drag, { kind: 'vertex' }>) {
     return boundedPoint(point.x - vertex.offsetX, point.y - vertex.offsetY);
+  }
+
+  function interruptGeometry() {
+    const pointer = captured.current?.pointer;
+    if (pointer === undefined) return;
+    stopPointer(pointer);
+    const node = viewport.current;
+    if (node?.hasPointerCapture(pointer)) node.releasePointerCapture(pointer);
+  }
+
+  function geometryPoint(event: PointerEvent<HTMLDivElement>) {
+    const start = captured.current;
+    if (start?.pointer !== event.pointerId) return;
+    const rect = imageNode.current!.getBoundingClientRect();
+    if (start.rect.x !== rect.x || start.rect.y !== rect.y
+      || start.rect.width !== rect.width || start.rect.height !== rect.height) {
+      interruptGeometry();
+      return;
+    }
+    return sourcePoint(event.clientX, event.clientY, start.rect);
   }
 
   function addPoint(point: Point) {
     setInvalid(false);
+    setSessionLimit(false);
     changeEditor(old => old.draft ? { ...old, draft: [...old.draft, point] } : old);
   }
 
   function begin() {
     tools.cancel();
+    setSessionLimit(false);
     setInvalid(false);
     setCursor(boundedPoint(image!.width / 2, image!.height / 2));
     changeEditor(old => ({ ...old, draft: [], overlay: true }));
@@ -160,6 +193,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function cancel() {
     setInvalid(false);
+    setSessionLimit(false);
     setCursor(null);
     changeEditor(old => ({ ...old, draft: null }));
   }
@@ -193,14 +227,17 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   }
 
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (!scale || event.button !== 0 || !event.isPrimary || drag.current) return;
+    if (!scale || event.button !== 0 || !event.isPrimary || drag.current || tools.gesture.current) return;
     activate();
     event.currentTarget.focus({ preventScroll: true });
     setInvalid(false);
+    setSessionLimit(false);
+    const rect = imageNode.current!.getBoundingClientRect();
     if (tools.tool && !suggestionDisabled) {
-      const point = sourcePoint(event.clientX, event.clientY);
+      const point = sourcePoint(event.clientX, event.clientY, rect);
       if (point.x >= 0 && point.x < image!.width && point.y >= 0 && point.y < image!.height
         && tools.start(event.pointerId, point, pixelPoint(point))) {
+        captured.current = { pointer: event.pointerId, rect };
         event.currentTarget.setPointerCapture(event.pointerId);
       }
       return;
@@ -210,12 +247,14 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const outline = target.getAttribute('data-outline');
     event.currentTarget.setPointerCapture(event.pointerId);
     if (selected && vertex !== null) {
+      captured.current = { pointer: event.pointerId, rect };
       geometryActivity(true);
       const index = Number(vertex);
-      const point = sourcePoint(event.clientX, event.clientY);
+      const point = sourcePoint(event.clientX, event.clientY, rect);
       drag.current = { kind: 'vertex', pointer: event.pointerId, polygon: selected, index,
         offsetX: point.x - selected.points[index].x, offsetY: point.y - selected.points[index].y };
     } else {
+      if (draft) captured.current = { pointer: event.pointerId, rect };
       drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
         outline: outline === null ? null : Number(outline) };
     }
@@ -223,53 +262,64 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function move(event: PointerEvent<HTMLDivElement>) {
     if (tools.gesture.current?.pointer === event.pointerId) {
-      const point = sourcePoint(event.clientX, event.clientY);
-      tools.move(event.pointerId, point, pixelPoint(point));
+      const point = geometryPoint(event);
+      if (point) tools.move(event.pointerId, point, pixelPoint(point));
       return;
     }
     const previous = drag.current;
     if (!scale || previous?.pointer !== event.pointerId) return;
     if (previous.kind === 'vertex') {
-      setPreview(vertexEdit(previous.polygon, previous.index, draggedPoint(event, previous)));
+      const point = geometryPoint(event);
+      if (point) setPreview(vertexEdit(previous.polygon, previous.index, draggedPoint(point, previous)));
       return;
     }
     const dx = event.clientX - previous.x;
     const dy = event.clientY - previous.y;
     if ((draft || previous.outline !== null) && !previous.moved && Math.hypot(dx, dy) <= 3) return;
+    captured.current = null;
     drag.current = { ...previous, x: event.clientX, y: event.clientY, moved: true };
     update(old => pan(old, dx, dy, scale));
   }
 
   function end(event: PointerEvent<HTMLDivElement>) {
     if (tools.gesture.current?.pointer === event.pointerId) {
-      const point = sourcePoint(event.clientX, event.clientY);
-      tools.end(event.pointerId, point, pixelPoint(point));
+      const point = geometryPoint(event);
+      captured.current = null;
+      if (point) tools.end(event.pointerId, point, pixelPoint(point));
       return;
     }
     const previous = drag.current;
     if (previous?.pointer !== event.pointerId) return;
+    const point = geometryPoint(event);
+    captured.current = null;
+    if (drag.current !== previous) return;
     drag.current = null;
     setPreview(null);
     if (previous.kind === 'vertex') {
       geometryActivity(false);
-      applyVertex(previous.polygon, previous.index, draggedPoint(event, previous));
+      if (point) applyVertex(previous.polygon, previous.index, draggedPoint(point, previous));
       return;
     }
     if (previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 3) return;
     if (previous.outline !== null) changeEditor(old => ({ ...old, selected: previous.outline }));
-    else if (draft) {
-      const { x, y } = sourcePoint(event.clientX, event.clientY);
+    else if (draft && point) {
+      const { x, y } = point;
       const tolerance = 0.5 / renderedScale;
       if (x < -tolerance || y < -tolerance || x > image!.width + tolerance || y > image!.height + tolerance) return;
-      const point = boundedPoint(x, y);
-      setCursor(point);
-      addPoint(point);
+      const vertex = boundedPoint(x, y);
+      setCursor(vertex);
+      addPoint(vertex);
     }
   }
 
   function abortPointer(event: PointerEvent<HTMLDivElement>) {
-    if (tools.gesture.current?.pointer === event.pointerId) tools.abortGesture();
-    if (drag.current?.pointer !== event.pointerId) return;
+    stopPointer(event.pointerId);
+  }
+
+  function stopPointer(pointer: number) {
+    if (captured.current?.pointer === pointer) captured.current = null;
+    if (tools.gesture.current?.pointer === pointer) tools.abortGesture();
+    if (drag.current?.pointer !== pointer) return;
     if (drag.current.kind === 'vertex') geometryActivity(false);
     drag.current = null;
     setPreview(null);
@@ -277,11 +327,13 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function zoom(factor: number) {
     if (!scale) return;
+    interruptGeometry();
     activate();
     update(old => zoomAt(old, factor, 0, 0, scale));
   }
 
   function reset() {
+    interruptGeometry();
     activate();
     update(() => FIT);
   }
@@ -290,13 +342,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
     const delta = arrows[event.key];
     const step = event.shiftKey ? 10 : 1;
-    if (drag.current?.kind === 'vertex' && event.key === 'Escape') {
-      const pointer = drag.current.pointer;
-      geometryActivity(false);
-      drag.current = null;
-      setPreview(null);
-      event.currentTarget.releasePointerCapture(pointer);
-    } else if (event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
+    if (captured.current && event.key === 'Escape') interruptGeometry();
+    else if (event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
     else if (tools.tool && tools.cursor && (delta || event.key === ' ')) {
       if (!tools.gesture.current && delta) {
         const point = pixelPoint({ x: tools.cursor.x + delta[0] * step, y: tools.cursor.y + delta[1] * step });
@@ -356,9 +403,6 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
           onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))}>{t.overlay}</button>
         {draft && <p id={`drawing-${id}`} className="drawing-help">{t.drawing}</p>}
       </div>}
-      {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
-        supportsMasks={maskSizeSupported(image.width, image.height)}
-        focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
       <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft || !!tools.tool}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
@@ -427,6 +471,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
           <button onClick={reset}>{t.fit}</button>
         </div>
       </div>}
+      {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
+        supportsMasks={maskSizeSupported(image.width, image.height)}
+        focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
+      {sessionLimit && <p className="editor-error error" role="alert">{t.geometrySessionLimit}</p>}
       {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
       {image && <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
         polygons={visiblePolygons} change={changeEditor} />}

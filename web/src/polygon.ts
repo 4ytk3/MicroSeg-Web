@@ -113,7 +113,8 @@ function maskBuffers(polygons: Annotation[]) {
   return polygons.flatMap(item => 'mask' in item ? [item.mask.pixels.buffer] : []);
 }
 
-function boundHistory(state: EditorState): EditorState {
+function boundHistory(state: EditorState, previous: Snapshot): EditorState {
+  if (!state.polygons.some(item => 'mask' in item) && !previous.polygons.some(item => 'mask' in item)) return state;
   // Only charge unique buffers retained by history. Selection, exclusion and
   // polygon edits normally share the current masks.
   const retained = new Set(maskBuffers(state.polygons));
@@ -122,8 +123,11 @@ function boundHistory(state: EditorState): EditorState {
 
   function fit(history: Snapshot[], count: number) {
     const next = history.at(-count - 1);
-    if (!next || !stepsLeft) return false;
-    const extra = new Set(maskBuffers(next.polygons).filter(buffer => !retained.has(buffer)));
+    if (!next) return false;
+    const buffers = maskBuffers(next.polygons);
+    if (!buffers.length) return true;
+    if (!stepsLeft) return false;
+    const extra = new Set(buffers.filter(buffer => !retained.has(buffer)));
     let bytes = 0;
     for (const buffer of extra) bytes += buffer.byteLength;
     if (bytes > bytesLeft) return false;
@@ -147,7 +151,7 @@ function boundHistory(state: EditorState): EditorState {
 }
 
 export function editPolygons(state: EditorState, polygons: Annotation[], selected = state.selected): EditorState {
-  return boundHistory({ ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] });
+  return boundHistory({ ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] }, state);
 }
 
 export function stepHistory(state: EditorState, redo: boolean): EditorState {
@@ -157,5 +161,5 @@ export function stepHistory(state: EditorState, redo: boolean): EditorState {
   const rest = source.slice(0, -1);
   return boundHistory(redo
     ? { ...state, ...next, future: rest, past: [...state.past, snapshot(state)] }
-    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] });
+    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] }, state);
 }

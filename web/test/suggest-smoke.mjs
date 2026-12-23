@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -50,7 +51,7 @@ try {
     };
   });
   const requests = [];
-  let sourceA, sourceB, replacement;
+  let sourceA, sourceB, replacement, workImage;
   let status = 200;
   let hold = false;
   let held;
@@ -64,7 +65,7 @@ try {
       assert.equal(req.headers().authorization, `Bearer ${token}`);
       assert.equal(req.headers()['content-type'], 'application/octet-stream');
       const body = req.postDataBuffer();
-      assert([sourceA, sourceB, replacement].some(source => source.equals(body)));
+      assert([sourceA, sourceB, replacement, workImage].some(source => source?.equals(body)));
       if (url.pathname === '/api/images/preview') {
         assert.equal(req.headers()['x-microseg-prompt'], undefined);
         return route.fulfill({ body, contentType: 'image/png', headers: { 'X-Image-Bit-Depth': '8' } });
@@ -88,7 +89,7 @@ try {
   });
   await page.goto(origin + '/#token=' + token);
   assert.equal(page.url(), origin + '/');
-  const synthetic = async color => Buffer.from(await page.evaluate(({ color, width, height }) => {
+  const synthetic = async (color, w = width, h = height) => Buffer.from(await page.evaluate(({ color, width, height }) => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -96,7 +97,7 @@ try {
     context.fillStyle = color;
     context.fillRect(0, 0, width, height);
     return canvas.toDataURL().split(',')[1];
-  }, { color, width, height }), 'base64');
+  }, { color, width: w, height: h }), 'base64');
   sourceA = await synthetic('#223344');
   sourceB = await synthetic('#445566');
   replacement = await synthetic('#667788');
@@ -178,6 +179,15 @@ try {
   await click(a, 'Get suggestions');
   await button(a, 'Candidate 2 · 16 pixels').waitFor();
   assert.deepEqual(requests[1].prompt.box, [0, 0, 2, 2]);
+  const replacementPixel = await point(a, 5, 6);
+  const beforeBox = await a.getByRole('img').boundingBox();
+  await page.mouse.move(...replacementPixel);
+  await page.mouse.down();
+  assert.deepEqual(await a.getByRole('img').boundingBox(), beforeBox);
+  await page.mouse.up();
+  await click(a, 'Get suggestions');
+  await button(a, 'Candidate 2 · 16 pixels').waitFor();
+  assert.deepEqual(requests[2].prompt.box, [5, 6, 6, 7]);
   assert.equal(await button(a, 'Show candidate').getAttribute('aria-pressed'), 'true');
   await click(a, 'Show candidate');
   assert.equal(await a.locator('.mask-overlay').count(), 0);
@@ -191,6 +201,22 @@ try {
   await a.getByText('160 nm²', { exact: true }).waitFor();
   await click(row(a, 'Mask 1'), 'Mask 1');
   await click(a, 'Add pixels');
+  await page.mouse.move(...await point(a, 0, 0));
+  await page.mouse.down();
+  await view(a).press('+');
+  await page.mouse.up();
+  await assertPng(a, 'Mask 1', inside);
+  await page.mouse.move(...await point(a, 1, 1));
+  await page.mouse.down();
+  await view(a).press('0');
+  await page.mouse.up();
+  await assertPng(a, 'Mask 1', inside);
+  await page.mouse.move(...await point(a, 2, 0));
+  await page.mouse.down();
+  await page.setViewportSize({ width: 1080, height: 800 });
+  await page.mouse.up();
+  await page.setViewportSize({ width: 1360, height: 950 });
+  await assertPng(a, 'Mask 1', inside);
   // Travel out above the image, parallel to its edge, then re-enter.
   const outsideStart = await point(a, 2, -0.65);
   const outsideEnd = await point(a, 6, -0.65);
@@ -327,8 +353,58 @@ try {
   await click(row(b, 'Mask 128'), 'Delete');
   await click(b, 'Accept candidate');
   await row(b, 'Mask 129').waitFor();
+  await click(b, 'New polygon');
+  await view(b).press('Space');
+  await view(b).press('ArrowRight');
+  await view(b).press('Space');
+  await view(b).press('ArrowDown');
+  await view(b).press('Space');
+  await view(b).press('Enter');
+  await b.getByText('This edit exceeds the session save limits.').waitFor();
+  assert.equal(await row(b, 'Polygon 130').count(), 0);
+  await view(b).press('Escape');
+  const stillSavable = JSON.parse((await download(button(page, 'Save session'))).bytes);
+  assert.equal(stillSavable.polygons.length, 128);
+
   await click(page, 'JA');
   await page.getByRole('region', { name: '視野 B', exact: true }).getByRole('button', { name: '画素を追加' }).waitFor();
+  await click(page, 'EN');
+  // One valid vertex nudge would push these two polygons over the work budget.
+  workImage = await synthetic('#334455', 4000, 4000);
+  await choose(button(page, 'Replace image'), 'work.png', workImage);
+  await b.getByRole('img', { name: 'work.png' }).waitFor();
+  const workPoints = [...Array.from({ length: 253 }, (_, x) => ({ x, y: 100 })),
+    { x: 3000, y: 100 }, { x: 3000, y: 1044 }, { x: 100, y: 1044 }];
+  const workSession = { ...sidecar, image: { width: 4000, height: 4000,
+    sha256: createHash('sha256').update(workImage).digest('hex') }, selected: 2, nextId: 4,
+    polygons: [{ id: 1, excluded: false, mask: { width: 4000, height: 4000,
+      data: Buffer.alloc(2_000_000).toString('base64') } },
+    { id: 2, excluded: false, points: workPoints }, { id: 3, excluded: false, points: workPoints }] };
+  await choose(button(page, 'Load session'), 'work.json', Buffer.from(JSON.stringify(workSession)), 'application/json');
+  await row(b, 'Polygon 2').waitFor();
+  const vertex = button(b, 'Vertex 255');
+  await vertex.press('Shift+ArrowDown');
+  await b.getByText('This edit exceeds the session save limits.').waitFor();
+  assert.equal(await vertex.getAttribute('cy'), '1044');
+
+  // Deleting the final mask switches back to v1; restore it with Undo, then
+  // repeat the deletion and verify more than 128 polygon exclusion edits.
+  await click(row(b, 'Mask 1'), 'Delete');
+  const polygonSession = JSON.parse((await download(button(page, 'Save session'))).bytes);
+  assert.equal(polygonSession.version, 1);
+  assert.deepEqual(polygonSession.polygons.map(item => item.id), [2, 3]);
+  await click(b, 'Undo');
+  await row(b, 'Mask 1').waitFor();
+  await click(b, 'Redo');
+  const excludePolygon = button(row(b, 'Polygon 2'), 'Exclude');
+  await excludePolygon.evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
+  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
+  await button(b, 'Undo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
+  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'false');
+  assert.equal(await row(b, 'Mask 1').count(), 0);
+  await button(b, 'Redo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
+  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
+
   assert.deepEqual(errors, []);
   console.log('Synthetic Chromium mask smoke passed');
 } finally {
