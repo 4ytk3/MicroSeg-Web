@@ -4,11 +4,17 @@ Windows の PowerShell を開き、リポジトリのルート（`api` と `web`
 
 ## 手動で編集・計測する
 
-1. Python を確認し、API の依存パッケージを `api/.venv` に用意します。この仮想環境の Python を直接指定するので、PowerShell で仮想環境を有効化する操作は不要です。
+1. Python を確認し、API の依存パッケージを `api/.venv` に用意します。同期先にはリポジトリのルートから求めた絶対パスを指定します。同期後は環境変数を元に戻し、以後は仮想環境の Python を直接指定します。
 
    ```powershell
    py -3.12 -B scripts/doctor.py
-   uv --no-config sync --project api --locked --python 3.12 --no-python-downloads --default-index https://pypi.org/simple
+   $PreviousUvProjectEnvironment = $env:UV_PROJECT_ENVIRONMENT
+   try {
+       $env:UV_PROJECT_ENVIRONMENT = Join-Path -Path (Get-Location).Path -ChildPath 'api\.venv'
+       uv --no-config sync --project api --locked --python 3.12 --no-python-downloads --default-index https://pypi.org/simple
+   } finally {
+       $env:UV_PROJECT_ENVIRONMENT = $PreviousUvProjectEnvironment
+   }
    ```
 
 2. `web/dist/index.html` と `web/dist/assets/` を作る、または作り直す場合は次を実行します。
@@ -25,7 +31,7 @@ Windows の PowerShell を開き、リポジトリのルート（`api` と `web`
    .\api\.venv\Scripts\python.exe -m api
    ```
 
-   端末に表示されたループバック URL をブラウザーで開きます。URL は起動ごとに変わり、認証トークンを含むので、そのまま共有しないでください。「画像を開く」から画像を選択し、「ポリゴンを追加」で輪郭を指定すると面積を確認できます。終了するには端末で Ctrl+C を押します。画面が開かない場合は、`web/dist/index.html` と `web/dist/assets/` が揃っているか確認してください。
+   端末に表示されたループバック URL をブラウザーで開きます。URL は起動ごとに変わり、認証トークンを含むので、そのまま共有しないでください。「画像を開く」から画像を選択し、「ポリゴンを追加」で輪郭の頂点を指定します。「確定」を押すと面積を確認できます。終了するには端末で Ctrl+C を押します。画面が開かない場合は、`web/dist/index.html` と `web/dist/assets/` が揃っているか確認してください。
 
 ## 必要な場合だけ AI のマスク候補を使う
 
