@@ -26,10 +26,10 @@ def encoded(format, mode="L", size=(3, 2)):
 
 
 class Server:
-    def __init__(self, root):
+    def __init__(self, root, command=("-m", "api"), stdin=None):
         self.process = subprocess.Popen(
-            [sys.executable, "-B", "-m", "api"], cwd=root,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [sys.executable, "-B", *command], cwd=root,
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
             ready, _, _ = select.select([self.process.stdout], [], [], 10)
@@ -82,7 +82,7 @@ class Server:
         }
         for name, value in overrides.items():
             if value is None:
-                headers.pop(name)
+                headers.pop(name, None)
             else:
                 headers[name] = value
         return self.request("POST", path, body, headers, chunked)
@@ -233,9 +233,10 @@ class PreviewTests(unittest.TestCase):
     def test_api_only_and_fixed_static_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "api").mkdir()
-            for path in (ROOT / "api").glob("*.py"):
-                shutil.copy2(path, root / "api")
+            for package in ("api", "core"):
+                (root / package).mkdir()
+                for path in (ROOT / package).glob("*.py"):
+                    shutil.copy2(path, root / package)
             server = Server(root)
             try:
                 for path in ["/", "/assets/app.js", "/docs", "/openapi.json"]:
