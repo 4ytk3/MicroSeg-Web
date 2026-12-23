@@ -16,3 +16,38 @@ uv --no-config sync --project api --locked --python 3.12 --default-index https:/
 入力は単一フレームの 8/16 ビット PNG、JPEG、または 8/16 ビットの単一プレーンのグレースケール Classic TIFF で、上限は 32 MiB と 1,600 万画素です。1/2/4 ビット PNG と BigTIFF は 415 を返します。16 ビット TIFF は BlackIsZero に対応し、WhiteIsZero はバイト順を問わず 415 を返します。8 ビット TIFF は BlackIsZero と WhiteIsZero に対応します。
 
 応答は原寸の表示用 PNG と `X-Image-Bit-Depth` です。透過 PNG は RGBA で返します。16 ビット RGB PNG のうち、透過色を `tRNS` で指定する形式は 415 を返します。16 ビットの単チャンネルグレースケールは画素の最小値と最大値を表示用の 8 ビット範囲に割り当てます。均一画像は黒で表示します。元画像はブラウザーに保持され、サーバーでは保存しません。エラー応答は JSON の `detail` を返します。
+
+## マスク候補 API
+
+`POST /api/images/suggest` にはプレビューと同じ認証、オリジン、Content-Type で元ファイルのバイト列を送ります。候補用のヘッダー `X-MicroSeg-Prompt` を一つ付けます。ヘッダー値は 4,096 バイト以内の ASCII JSON です。
+
+```json
+{"model":"sam","requestId":"12345678-1234-4234-8234-123456789abc","points":[[2,1,1],[0,0,0]],"box":[0,0,3,2]}
+```
+
+`model` は `sam` または `sam2.1` です。`requestId` はハイフン付きの UUID です。点は最大 64 個で、元画像の整数画素インデックス `[x,y,label]`（前景は `1`、背景は `0`）を指定します。矩形は `null` または非空の半開区間 `[x0,y0,x1,y1]` です。右端と下端には元画像の幅と高さを指定できます。点または矩形の少なくとも一方が必要です。
+
+サーバーはプレビューと同じ処理で元ファイルを復号し、その表示用画素を Pillow の `L` に変換します。透過画像ではアルファを使った背景合成を行いません。上限は 32 MiB、1,600 万画素、各辺 16,384 画素です。
+
+成功時は `{model, requestId, masks}` を JSON で返します。`masks` には元画像サイズの独立した二値マスクが候補順に 1〜3 枚入ります。形式は [マスクのワイヤー仕様](../core/mask_wire.md) を参照してください。不正なプロンプトは 422、選択したモデルが使えない場合や推論失敗時は 503、別の候補リクエストを処理中の場合は 429 です。サーバープロセス全体で候補リクエストを一件ずつ処理し、待ち行列は設けません。
+
+### ローカルモデルを使う起動方法
+
+既存の API 環境で引数なしの `api/.venv/bin/python -B -m api` を実行すると手動モードで起動し、プレビューを利用できます。
+
+推論を有効にする場合は、対応する推論依存パッケージを事前に用意した同じ Python 環境から、リポジトリのルートで起動します。以下の変数には、操作者が確認したバンドルの絶対ディレクトリと、マニフェストに記載した版・チェックポイント識別子を設定します。ファイル構成と対応する依存パッケージの版は [SAM と LoRA](../core/sam_local.md)、[SAM 2.1](../core/sam2_local.md) を参照してください。
+
+```sh
+# SAM 単体
+api/.venv/bin/python -B -m api --sam "$SAM_DIR" "$SAM_VERSION" "$SAM_CHECKPOINT"
+
+# SAM と LoRA、および SAM 2.1
+api/.venv/bin/python -B -m api \
+  --sam "$SAM_DIR" "$SAM_VERSION" "$SAM_CHECKPOINT" \
+  --sam-lora "$LORA_DIR" "$LORA_CHECKPOINT" \
+  --sam21 "$SAM21_DIR" "$SAM21_CHECKPOINT"
+```
+
+SAM 2.1 のみなら `--sam21` だけを指定します。モデルは起動時にローカルで読み込み、自動取得しません。読み込みに失敗したモデルは無効になり、端末にはそのモデルの種類だけが表示されます。
+
+合成データによる API テストは `api/.venv/bin/python -B -m unittest discover -s api/tests -v` で実行できます。

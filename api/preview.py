@@ -1,13 +1,19 @@
+from collections.abc import Mapping
 from io import BytesIO, SEEK_END
 from pathlib import Path
 import secrets
 from struct import error as StructError
+from threading import Lock
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image, ImageMath, TiffImagePlugin
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
+
+from core.inference import LocalAdapter
+
+from .suggestions import PROMPT_HEADER, Prompt, parse_prompt, predict
 
 
 MAX_BYTES = 32 * 1024 * 1024
@@ -39,7 +45,7 @@ def reject_white_is_zero_16bit(data: BytesIO) -> None:
     data.seek(0)
 
 
-def render_preview(data: BytesIO) -> tuple[bytes, int]:
+def decode_preview(data: BytesIO) -> tuple[Image.Image, int]:
     data.seek(0)
     header = data.read(25)
     if not header:
@@ -112,22 +118,37 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
             else:
                 preview = image.convert("L" if image.mode in {"1", "L"} else "RGB")
             preview.info.clear()
-            output = BytesIO()
-            preview.save(output, format="PNG")
-            return output.getvalue(), depth
+            return preview, depth
     except Image.DecompressionBombError:
         raise HTTPException(413, "Image exceeds 16 million pixels") from None
     except (OSError, SyntaxError, ValueError, TypeError, IndexError, OverflowError, EOFError, StructError):
         raise HTTPException(422, "Invalid or damaged image") from None
 
 
-def create_app(authority: str, token: str) -> FastAPI:
+def render_preview(data: BytesIO) -> tuple[bytes, int]:
+    preview, depth = decode_preview(data)
+    with preview, BytesIO() as output:
+        preview.save(output, format="PNG")
+        return output.getvalue(), depth
+
+
+def render_suggestions(data: BytesIO, prompt: Prompt, adapter: LocalAdapter | None) -> dict:
+    preview, _ = decode_preview(data)
+    with preview:
+        return predict(preview, prompt, adapter)
+
+
+def create_app(
+    authority: str, token: str, *, adapters: Mapping[str, LocalAdapter] | None = None,
+) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     origin = f"http://{authority}"
     bearer = f"Bearer {token}".encode("ascii")
 
-    @app.post("/api/images/preview")
-    async def preview(request: Request) -> Response:
+    models = dict(adapters or {})
+    flight = Lock()
+
+    def check_upload(request: Request) -> None:
         headers = request.headers
         if headers.getlist("host") != [authority] or headers.getlist("origin") != [origin]:
             raise HTTPException(403, "Forbidden origin")
@@ -145,19 +166,39 @@ def create_app(authority: str, token: str) -> FastAPI:
         if length is not None and int(length) > MAX_BYTES:
             raise HTTPException(413, "Image exceeds 32 MiB")
 
+    async def read_upload(request: Request, data: BytesIO) -> None:
+        try:
+            async for chunk in request.stream():
+                if data.tell() + len(chunk) > MAX_BYTES:
+                    raise HTTPException(413, "Image exceeds 32 MiB")
+                data.write(chunk)
+        except ClientDisconnect:
+            raise HTTPException(422, "Incomplete upload") from None
+
+    @app.post("/api/images/preview")
+    async def preview(request: Request) -> Response:
+        check_upload(request)
         with BytesIO() as data:
-            try:
-                async for chunk in request.stream():
-                    if data.tell() + len(chunk) > MAX_BYTES:
-                        raise HTTPException(413, "Image exceeds 32 MiB")
-                    data.write(chunk)
-            except ClientDisconnect:
-                raise HTTPException(422, "Incomplete upload") from None
+            await read_upload(request, data)
             png, depth = await run_in_threadpool(render_preview, data)
         return Response(png, media_type="image/png", headers={
             "X-Image-Bit-Depth": str(depth),
             "Cache-Control": "no-store",
         })
+
+    @app.post("/api/images/suggest")
+    async def suggest(request: Request) -> JSONResponse:
+        check_upload(request)
+        prompt = parse_prompt(request.headers.getlist(PROMPT_HEADER))
+        if not flight.acquire(blocking=False):
+            raise HTTPException(429, "Suggestion already in progress")
+        try:
+            with BytesIO() as data:
+                await read_upload(request, data)
+                result = await run_in_threadpool(render_suggestions, data, prompt, models.get(prompt.model))
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        finally:
+            flight.release()
 
     def dist_file(path: str) -> FileResponse:
         try:
