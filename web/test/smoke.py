@@ -437,16 +437,15 @@ def run():
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         details = a.locator(".pane-details")
         warning = a.get_by_role("alert").filter(has_text="Use at least three points and a simple polygon.")
-        scrollport_results = []
-        for _ in range(2):
+        def scroll_details_to_bottom():
             details.hover()
             bottom = details.evaluate("node => node.scrollHeight - node.clientHeight")
             assert bottom > 0
             page.mouse.wheel(0, bottom)
             expect(details).to_have_js_property("scrollTop", bottom)
-            client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
-            a.get_by_role("button", name="Commit polygon").click()
-            scrollport_results.append(warning.evaluate("""node => {
+
+        def in_details_scrollport(message):
+            return message.evaluate("""node => {
                 const port = node.closest('.pane-details');
                 const clip = port.getBoundingClientRect();
                 const rect = node.getBoundingClientRect();
@@ -454,7 +453,14 @@ def run():
                 const left = clip.left + port.clientLeft;
                 return rect.top >= top && rect.bottom <= top + port.clientHeight &&
                     rect.left >= left && rect.right <= left + port.clientWidth;
-            }"""))
+            }""")
+
+        scrollport_results = []
+        for _ in range(2):
+            scroll_details_to_bottom()
+            client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
+            a.get_by_role("button", name="Commit polygon").click()
+            scrollport_results.append(in_details_scrollport(warning))
             assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
             assert (image_geometry(a), image_geometry(b)) == split_geometry
         a.get_by_role("button", name="Cancel", exact=True).click()
@@ -525,9 +531,35 @@ def run():
         _, b_sidecar = download(b_save, r"microseg-session-v1-[a-f0-9-]+\.json")
         assert json.loads(b_sidecar)["image"]["sha256"] == hashlib.sha256(source_b).hexdigest()
         expect(a).to_have_attribute("data-active", "true")
-        choose(a.get_by_role("button", name="Load edits"), "foreign.json", b_sidecar)
-        expect(a.get_by_role("alert")).to_contain_text("different original image")
+        draw(a, [(64, 43)])
+        a.get_by_role("button", name="Commit polygon").click()
+        foreign_warning = a.get_by_role("alert").filter(has_text="different original image")
+        # Match A's dimensions while keeping B's different original hash.
+        foreign_session = json.loads(b_sidecar)
+        foreign_session["image"].update(width=160, height=120)
+        foreign_sidecar = json.dumps(foreign_session).encode()
+        file_geometry = (image_geometry(a), image_geometry(b))
+        for _ in range(2):
+            hold_digest()
+            choose(a.get_by_role("button", name="Load edits"), "foreign.json", foreign_sidecar)
+            wait_for_digest()
+            scroll_details_to_bottom()
+            client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
+            release_digest()
+            expect(foreign_warning).to_be_attached()
+            assert in_details_scrollport(foreign_warning), "File warning is clipped after scrolling the details"
+            assert in_details_scrollport(warning), "File warning obscures the existing polygon warning"
+            assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
+            assert (image_geometry(a), image_geometry(b)) == file_geometry
+        details.evaluate("node => { node.scrollTop = 20; }")
+        expect(details).to_have_js_property("scrollTop", 20)
+        a.locator(".viewport").press("ArrowRight")
+        expect(warning).to_be_attached()
+        expect(details).to_have_js_property("scrollTop", 20)
+        a.get_by_role("button", name="Cancel", exact=True).click()
         expect(calibration_a).to_have_value("2")
+        expect(calibration_b).to_have_value("3")
+        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
         with page.expect_file_chooser() as chooser:
             b_load.click()
         chooser.value.element.dispatch_event("cancel")

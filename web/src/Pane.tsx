@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
@@ -7,9 +7,15 @@ import { useMaskTools } from './useMaskTools';
 import type { Copy } from './copy';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
-import type { Preview } from './preview';
+import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
+
+export type FileFeedback = {
+  notice?: { key: keyof Copy; error?: boolean };
+  pending?: boolean;
+  error?: unknown;
+};
 
 type Props = {
   id: 'A' | 'B';
@@ -28,7 +34,7 @@ type Props = {
   save: () => void;
   load: () => void;
   fileBusy: boolean;
-  children: ReactNode;
+  fileFeedback: FileFeedback;
   update: (change: (view: Transform) => Transform) => void;
   geometryActivity: (active: boolean) => void;
   changeEditor: (change: (editor: EditorState) => EditorState) => void;
@@ -49,7 +55,16 @@ function pointString(points: Point[]) {
   return points.map(({ x, y }) => `${x},${y}`).join(' ');
 }
 
-export function Pane({ id, active, image, view, editor, t, lang, activate, open, save, load, fileBusy, children, update, changeEditor: updateEditor, geometryActivity,
+function previewErrorText(error: unknown, t: Copy) {
+  const labels: Record<number, string> = {
+    401: t.launcher, 403: t.forbidden, 413: t.tooLarge, 415: t.unsupported, 422: t.invalid,
+  };
+  if (!(error instanceof PreviewError)) return t.failed;
+  const label = labels[error.status] ?? t.failed;
+  return error.message ? `${label} ${error.message}` : label;
+}
+
+export function Pane({ id, active, image, view, editor, t, lang, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -93,6 +108,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   useLayoutEffect(() => {
     if ((invalid || sessionLimit) && details.current) details.current.scrollTop = 0;
   }, [invalid, sessionLimit]);
+
+  useLayoutEffect(() => {
+    if ((pending || error != null || notice) && details.current) details.current.scrollTop = 0;
+  }, [pending, error, notice]);
 
   useEffect(() => {
     const node = viewport.current!;
@@ -507,7 +526,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       <div className="pane-details" ref={details}>
         {sessionLimit && <p className="editor-error error" role="alert">{t.geometrySessionLimit}</p>}
         {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
-        {children}
+        {pending && <div className="pane-message" role="status">{t.loading}</div>}
+        {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
+        {notice && <div className={`pane-message${notice.error ? ' error' : ''}`}
+          role={notice.error ? 'alert' : 'status'}>{t[notice.key]}</div>}
         {image && editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="editor-error error">{t.polygonIdLimit}</p>}
         {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
           supportsMasks={maskSizeSupported(image.width, image.height)}

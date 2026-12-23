@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { copy, type Copy } from './copy';
+import { copy } from './copy';
 import { IconButton } from './IconButton';
-import { Pane } from './Pane';
+import { Pane, type FileFeedback } from './Pane';
 import { newEditor, type EditorState } from './polygon';
-import { decodePreview, PreviewError, PreviewSlot, readToken, type Preview } from './preview';
+import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
 import { downloadSession, encodeSession, loadSession, sessionVersion, SessionError } from './session';
 import { FIT, type Transform } from './transform';
 import './style.css';
@@ -18,8 +18,8 @@ const token = readToken(location.hash, () => {
 
 const fields = ['A', 'B'] as const;
 type Field = typeof fields[number];
-type Notice = { key: keyof Copy; error?: boolean };
-type FieldState = {
+type Notice = NonNullable<FileFeedback["notice"]>;
+type FieldState = FileFeedback & {
   image?: Preview;
   view: Transform;
   editor: EditorState;
@@ -28,9 +28,6 @@ type FieldState = {
   sessionRevision: number;
   replacementRevision: number;
   sessionBusy?: boolean;
-  notice?: Notice;
-  pending?: boolean;
-  error?: unknown;
 };
 type SessionRequest = { id: Field; image: Preview; editor: EditorState };
 
@@ -241,15 +238,6 @@ function App() {
     }
   }
 
-  function errorText(error: unknown) {
-    const labels: Record<number, string> = {
-      401: t.launcher, 403: t.forbidden, 413: t.tooLarge, 415: t.unsupported, 422: t.invalid,
-    };
-    if (!(error instanceof PreviewError)) return t.failed;
-    const label = labels[error.status] ?? t.failed;
-    return error.message ? `${label} ${error.message}` : label;
-  }
-
   const field = state[active];
   const { image } = field;
   const intl = new Intl.NumberFormat(lang);
@@ -307,17 +295,12 @@ function App() {
                   view={pane.view} editor={pane.editor} t={t} lang={lang}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id)} load={() => chooseSession(id)}
-                  fileBusy={!!pane.pending || !!pane.sessionBusy}
+                  fileBusy={!!pane.pending || !!pane.sessionBusy} fileFeedback={pane}
                   changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
                   geometryActivity={editing => changePane(previous => ({
                     ...previous, geometryEditing: editing, editor: editing ? { ...previous.editor } : previous.editor,
                   }))}
-                  update={change => changePane(previous => ({ ...previous, view: change(previous.view) }))}>
-                  {pane.pending && <div className="pane-message" role="status">{t.loading}</div>}
-                  {pane.error != null && <div className="pane-message error" role="alert">{errorText(pane.error)}</div>}
-                  {pane.notice && <div className={`pane-message${pane.notice.error ? ' error' : ''}`}
-                    role={pane.notice.error ? 'alert' : 'status'}>{t[pane.notice.key]}</div>}
-                </Pane>
+                  update={change => changePane(previous => ({ ...previous, view: change(previous.view) }))} />
               </div>;
             })}
           </div>
