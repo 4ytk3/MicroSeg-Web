@@ -7,6 +7,7 @@ SEM・TEM画像の粒子をブラウザで編集・計測する MicroSeg の開�
 - [開発計画と承認範囲](https://github.com/4ytk3/MicroSeg-Web/issues/1)
 - [旧版の機能と確認範囲](docs/inventory.md)
 - [検証計画と実測記録](docs/verification.md)
+- [SEM・TEM粒子の推論評価手順](docs/inference-evaluation.md)
 
 ## 設計判断（ADR）
 
@@ -17,3 +18,4 @@ SEM・TEM画像の粒子をブラウザで編集・計測する MicroSeg の開�
 - [ADR-0003 測定値を再現可能にする](docs/adr/0003-evidence.md)
 - [ADR-0004 推論と学習をジョブに分離する](docs/adr/0004-workers.md)
 - [ADR-0005 Lab Studioからアプリ本体を改善する](docs/adr/0005-lab-studio.md)
+- [ADR-0006 推論モデルの比較と採用条件](docs/adr/0006-inference-evaluation.md)
