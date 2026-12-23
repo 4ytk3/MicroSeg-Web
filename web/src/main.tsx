@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
 import { Pane } from './Pane';
+import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewError, PreviewSlot, readToken, type Preview } from './preview';
 import { FIT, type Transform } from './transform';
 import './style.css';
@@ -15,14 +16,16 @@ const token = readToken(location.hash, () => {
 
 const fields = ['A', 'B'] as const;
 type Field = typeof fields[number];
-type FieldState = { image?: Preview; view: Transform; pending?: boolean; error?: unknown };
+type FieldState = { image?: Preview; view: Transform; editor: EditorState; pending?: boolean; error?: unknown };
 
 function App() {
   const [layout, setLayout] = useState<'focus' | 'compare'>('focus');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [lang, setLang] = useState<'ja' | 'en'>('ja');
   const [active, setActive] = useState<Field>('A');
-  const [state, setState] = useState<Record<Field, FieldState>>({ A: { view: FIT }, B: { view: FIT } });
+  const [state, setState] = useState<Record<Field, FieldState>>(() => ({
+    A: { view: FIT, editor: newEditor() }, B: { view: FIT, editor: newEditor() },
+  }));
   const [slots] = useState(() => ({ A: new PreviewSlot(), B: new PreviewSlot() }));
   const input = useRef<HTMLInputElement>(null);
   const target = useRef<Field>('A');
@@ -48,7 +51,7 @@ function App() {
     const id = target.current;
     setField(id, previous => ({ ...previous, pending: true, error: undefined }));
     void slots[id].load(signal => decodePreview(file, token, signal), result => {
-      setField(id, previous => 'image' in result ? { image: result.image, view: FIT }
+      setField(id, previous => 'image' in result ? { image: result.image, view: FIT, editor: newEditor() }
         : { ...previous, pending: false, error: result.error });
     });
   }
@@ -108,9 +111,13 @@ function App() {
           <div className="panes" role="region" aria-label={t.views}>
             {(layout === 'focus' ? [active] : fields).map(id => (
               <div className="pane-stack" key={id}>
-                <Pane id={id} active={id === active} image={state[id].image} view={state[id].view} t={t}
+                <Pane key={state[id].image?.url} id={id} active={id === active} image={state[id].image}
+                  view={state[id].view} editor={state[id].editor} t={t} lang={lang}
                   activate={() => setActive(id)} open={() => choose(id)}
-                  update={change => setField(id, previous => ({ ...previous, view: change(previous.view) }))} />
+                  changeEditor={change => setField(id, previous => previous.image === state[id].image
+                    ? { ...previous, editor: change(previous.editor) } : previous)}
+                  update={change => setField(id, previous => previous.image === state[id].image
+                    ? { ...previous, view: change(previous.view) } : previous)} />
                 {state[id].pending && <div className="pane-message" role="status">{t.loading}</div>}
                 {state[id].error != null && <div className="pane-message error" role="alert">{errorText(state[id].error)}</div>}
               </div>
