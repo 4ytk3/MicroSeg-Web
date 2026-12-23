@@ -387,16 +387,44 @@ try {
   await click(row(b, 'Mask 128'), 'Delete');
   await click(b, 'Accept candidate');
   await row(b, 'Mask 129').waitFor();
+  await page.setViewportSize({ width: 390, height: 750 });
   await click(b, 'New polygon');
   await view(b).press('Space');
   await view(b).press('ArrowRight');
   await view(b).press('Space');
   await view(b).press('ArrowDown');
   await view(b).press('Space');
-  await view(b).press('Enter');
-  await b.getByText('This edit exceeds the session save limits.').waitFor();
+  const details = b.locator('.pane-details');
+  const limitWarning = b.getByRole('alert').filter({ hasText: 'This edit exceeds the session save limits.' });
+  const commitPolygon = button(b, 'Commit polygon');
+  await commitPolygon.scrollIntoViewIfNeeded();
+  const imageGeometry = () => page.locator('.pane .viewport img').evaluateAll(images => images.map(image => {
+    const { x, y, width, height } = image.getBoundingClientRect();
+    return { x, y, width, height, transform: getComputedStyle(image).transform };
+  }));
+  const beforeCommit = await imageGeometry();
+  assert.equal(beforeCommit.length, 2);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert(await details.evaluate(node => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop > 0 && Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
+    }));
+    await commitPolygon.click();
+    await limitWarning.waitFor();
+    assert(await limitWarning.evaluate(node => {
+      const port = node.closest('.pane-details');
+      const { top, bottom, left, right } = node.getBoundingClientRect();
+      const clip = port.getBoundingClientRect();
+      const y = clip.top + port.clientTop;
+      const x = clip.left + port.clientLeft;
+      return top >= y && bottom <= y + port.clientHeight && left >= x && right <= x + port.clientWidth;
+    }), `Save-limit warning clipped on commit attempt ${attempt}`);
+    assert.deepEqual(await imageGeometry(), beforeCommit);
+    assert.equal(await b.locator('.polygon-draft circle:not(.draw-cursor)').count(), 3);
+  }
   assert.equal(await row(b, 'Polygon 130').count(), 0);
   await view(b).press('Escape');
+  await page.setViewportSize({ width: 1360, height: 950 });
   const stillSavable = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(stillSavable.polygons.length, 128);
 

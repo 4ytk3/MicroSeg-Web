@@ -78,8 +78,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   const [cursor, setCursor] = useState<Point | null>(null);
   const [preview, setPreview] = useState<{ id: number; points: Point[]; pixels: number | null } | null>(null);
   const [help, setHelp] = useState(false);
-  const [invalid, setInvalid] = useState(false);
-  const [sessionLimit, setSessionLimit] = useState(false);
+  const [polygonWarning, setPolygonWarning] = useState<{ key: 'polygonError' | 'geometrySessionLimit' } | null>(null);
   const scale = image ? fitScale(size.width, size.height, image.width, image.height) : 0;
   const draft = editor.draft;
   const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item);
@@ -106,8 +105,8 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   useLayoutEffect(() => finishVertexOnUnmount.current, []);
 
   useLayoutEffect(() => {
-    if ((invalid || sessionLimit) && details.current) details.current.scrollTop = 0;
-  }, [invalid, sessionLimit]);
+    if (polygonWarning && details.current) details.current.scrollTop = 0;
+  }, [polygonWarning]);
 
   useLayoutEffect(() => {
     if ((pending || error != null || notice) && details.current) details.current.scrollTop = 0;
@@ -142,7 +141,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       const next = change(old);
       if (old.polygons === next.polygons || !image) return next;
       const allowed = preservesSessionGeometry(image, old, next);
-      setSessionLimit(!allowed);
+      setPolygonWarning(allowed ? null : { key: 'geometrySessionLimit' });
       return allowed ? next : old;
     });
   }
@@ -207,36 +206,35 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   }
 
   function addPoint(point: Point) {
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     changeEditor(old => old.draft ? { ...old, draft: [...old.draft, point] } : old);
   }
 
   function begin() {
     tools.cancel();
-    setSessionLimit(false);
-    setInvalid(false);
+    setPolygonWarning(null);
     setCursor(boundedPoint(image!.width / 2, image!.height / 2));
     changeEditor(old => ({ ...old, draft: [], overlay: true }));
     viewport.current?.focus({ preventScroll: true });
   }
 
   function cancel() {
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     setCursor(null);
     changeEditor(old => ({ ...old, draft: null }));
     viewport.current?.focus({ preventScroll: true });
   }
 
+  function validPolygon(pixels: number | null): pixels is number {
+    if (pixels !== null) return true;
+    setPolygonWarning({ key: 'polygonError' });
+    return false;
+  }
+
   function commit() {
     if (!draft || !image || editor.nextId >= Number.MAX_SAFE_INTEGER) return;
     const pixels = measurePolygon(draft, image.width, image.height);
-    setInvalid(pixels === null);
-    if (pixels === null) {
-      if (invalid && details.current) details.current.scrollTop = 0;
-      return;
-    }
+    if (!validPolygon(pixels)) return;
     setCursor(null);
     changeEditor(old => {
       const polygon = { id: old.nextId, points: draft, pixels, excluded: false };
@@ -254,8 +252,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const original = polygon.points[index];
     if (original.x === point.x && original.y === point.y) return;
     const { points, pixels } = vertexEdit(polygon, index, point);
-    setInvalid(pixels === null);
-    if (pixels === null) return;
+    if (!validPolygon(pixels)) return;
     changeEditor(old => editPolygons(old, old.polygons.map(item =>
       item.id === polygon.id ? { ...item, points, pixels } : item), polygon.id));
   }
@@ -264,8 +261,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (!scale || event.button !== 0 || !event.isPrimary || drag.current || tools.gesture.current) return;
     activate();
     event.currentTarget.focus({ preventScroll: true });
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
     if (tools.tool && !suggestionDisabled) {
       const point = sourcePoint(event.clientX, event.clientY, rect);
@@ -387,7 +383,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     } else if (draft && event.key === 'Enter') commit();
     else if (draft && event.key === 'Escape') cancel();
     else if (draft && event.key === 'Backspace') {
-      setInvalid(false);
+      setPolygonWarning(null);
       changeEditor(old => old.draft ? { ...old, draft: old.draft.slice(0, -1) } : old);
     } else if (draft && (delta || event.key === ' ')) {
       const point = cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2);
@@ -405,7 +401,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function history(redo: boolean) {
     if (tools.gesture.current) return;
-    setInvalid(false);
+    setPolygonWarning(null);
     changeEditor(old => stepHistory(old, redo));
   }
 
@@ -524,8 +520,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
         </div>
       </div>}
       <div className="pane-details" ref={details}>
-        {sessionLimit && <p className="editor-error error" role="alert">{t.geometrySessionLimit}</p>}
-        {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
+        {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
         {pending && <div className="pane-message" role="status">{t.loading}</div>}
         {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
         {notice && <div className={`pane-message${notice.error ? ' error' : ''}`}
