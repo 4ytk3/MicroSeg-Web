@@ -67,6 +67,18 @@ test('slots discard superseded results and preserve the previous preview on fail
   assert.deepEqual(revoked, ['late', 'old', 'new']);
 });
 
+test('a discarded replacement releases its URL and keeps the open preview', async () => {
+  const revoked = [];
+  const slot = new PreviewSlot(url => revoked.push(url));
+  const open = { url: 'open' };
+  await slot.load(async () => open, result => assert.deepEqual(result, { image: open }));
+  await slot.load(async () => ({ url: 'discarded' }),
+    result => assert.deepEqual(result, { discarded: true }), () => false);
+  assert.deepEqual(revoked, ['discarded']);
+  slot.dispose();
+  assert.deepEqual(revoked, ['discarded', 'open']);
+});
+
 test('fit-relative pan and cursor zoom retain their geometry at another fit scale', () => {
   assert.equal(fitScale(400, 300, 800, 200), 0.5);
   assert.deepEqual(pan(FIT, 50, -25, 0.5), { zoom: 1, x: 100, y: -50 });
@@ -111,4 +123,88 @@ test('calibration distinguishes unset, invalid and positive finite values', asyn
   for (const value of ['0', '-1', 'NaN', 'Infinity', '1e309', '2 px', '0x10']) {
     assert.ok(Number.isNaN(parseCalibration(value)));
   }
+});
+
+const sessionModule = () => import('../src/session.ts');
+
+async function sessionFixture() {
+  const { newEditor } = await polygonModule();
+  const { encodeSession } = await sessionModule();
+  const image = { file: new File(['synthetic original'], 'private-name.tif'), width: 20, height: 12 };
+  const editor = {
+    ...newEditor(), calibration: ' 2.0 ', selected: 3, nextId: 9,
+    polygons: [{ id: 3, points: rectangle, pixels: 999, excluded: true }],
+  };
+  const json = await encodeSession(image, editor);
+  return { image, json, document: JSON.parse(json) };
+}
+
+test('session binds to original bytes and dimensions, restores stable IDs and recomputes pixels', async () => {
+  const { loadSession } = await sessionModule();
+  const { image, json, document } = await sessionFixture();
+  assert.equal(document.version, 1);
+  assert.deepEqual(document.metric, {
+    definition: 'pixel-center-including-boundary', version: 1,
+    coordinateUnit: 'px', pixelAreaUnit: 'px²', calibrationUnit: 'nm/px', calibratedAreaUnit: 'nm²',
+  });
+  assert.match(document.image.sha256, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(json, /synthetic original|private-name|999|"pixels"/);
+  const renamed = { ...image, file: new File([image.file], 'renamed.tif') };
+  const editor = await loadSession(new Blob([json]), renamed);
+  assert.equal(editor.calibration, '2');
+  assert.equal(editor.nextId, 9);
+  assert.equal(editor.selected, 3);
+  assert.deepEqual(editor.polygons, [{ id: 3, points: rectangle, pixels: 60, excluded: true }]);
+  assert.deepEqual(editor.past, []);
+  assert.equal(editor.draft, null);
+  for (const wrong of [{ ...image, width: 21 }, { ...image, file: new File(['another original  '], image.file.name) }]) {
+    await assert.rejects(loadSession(new Blob([json]), wrong), { code: 'sessionMismatch' });
+  }
+});
+
+test('session rejects hostile schema, geometry and resource usage before restoring', async () => {
+  const { encodeSession, loadSession, SESSION_MAX_BYTES } = await sessionModule();
+  const { newEditor } = await polygonModule();
+  const { image, document } = await sessionFixture();
+  const changes = [
+    doc => { doc.version = 2; },
+    doc => { doc.metric.calibrationUnit = 'mm/px'; },
+    doc => { doc.image.sha256 = '0'.repeat(63); },
+    doc => { doc.image.path = '/tmp/private'; },
+    doc => { doc.calibration = '2'; },
+    doc => { doc.calibration = -2; },
+    doc => { doc.nextId = 3; },
+    doc => { doc.selected = 4; },
+    doc => { doc.polygons.push(doc.polygons[0]); },
+    doc => { doc.polygons[0].excluded = 1; },
+    doc => { doc.polygons[0].pixels = 60; },
+    doc => { doc.polygons[0].points[0].x = -1; },
+    doc => { doc.polygons[0].points[0].x = 0.1; },
+    doc => { doc.polygons[0].points = points([0, 0], [4, 4], [0, 4], [4, 0]); },
+  ];
+  for (const change of changes) {
+    const malformed = structuredClone(document);
+    change(malformed);
+    await assert.rejects(loadSession(new Blob([JSON.stringify(malformed)]), image), { code: 'sessionInvalid' });
+  }
+  for (const invalid of [new Blob(['{']), new Blob([new Uint8Array([0xff])]),
+    new Blob([JSON.stringify(document).replace('"version":1', '"version":2,"version":1')])]) {
+    await assert.rejects(loadSession(invalid, image), { code: 'sessionInvalid' });
+  }
+  await assert.rejects(loadSession(new Blob([' '.repeat(SESSION_MAX_BYTES + 1)]), image), { code: 'sessionLimit' });
+  const overBudget = structuredClone(document);
+  overBudget.polygons[0].points = Array(257).fill({ x: 0, y: 0 });
+  await assert.rejects(loadSession(new Blob([JSON.stringify(overBudget)]), image), { code: 'sessionLimit' });
+  const large = { ...image, width: 4000, height: 4000 };
+  const longEdge = Array.from({ length: 253 }, (_, x) => ({ x, y: 0 }));
+  overBudget.image = { ...overBudget.image, width: large.width, height: large.height };
+  overBudget.polygons[0].points = [...longEdge, { x: 4000, y: 0 }, { x: 4000, y: 4000 }, { x: 0, y: 4000 }];
+  await assert.rejects(loadSession(new Blob([JSON.stringify(overBudget)]), large), { code: 'sessionLimit' });
+  overBudget.polygons[0].points = [...longEdge, { x: 4000, y: 0 }, { x: 4000, y: 1 }, { x: 0, y: 1 }];
+  overBudget.polygons = Array.from({ length: 17 }, (_, i) => ({ ...overBudget.polygons[0], id: i + 1 }));
+  overBudget.nextId = 18;
+  overBudget.selected = null;
+  await assert.rejects(loadSession(new Blob([JSON.stringify(overBudget)]), large), { code: 'sessionLimit' });
+  await assert.rejects(encodeSession(image, { ...newEditor(), draft: [] }), { code: 'sessionDraft' });
+  await assert.rejects(encodeSession(image, { ...newEditor(), calibration: '0' }), { code: 'sessionCalibration' });
 });

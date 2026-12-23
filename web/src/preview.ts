@@ -1,6 +1,6 @@
 const TOKEN_KEY = 'microseg.viewer.token';
-const MAX_BYTES = 32 * 1024 ** 2;
-const MAX_PIXELS = 16_000_000;
+export const MAX_BYTES = 32 * 1024 ** 2;
+export const MAX_PIXELS = 16_000_000;
 
 export function readToken(
   hash: string,
@@ -90,7 +90,8 @@ export class PreviewSlot {
 
   async load(
     run: (signal: AbortSignal) => Promise<Preview>,
-    publish: (result: { image: Preview } | { error: unknown }) => void,
+    publish: (result: { image: Preview } | { error: unknown } | { discarded: true }) => void,
+    accept = () => true,
   ) {
     this.pending?.abort();
     const request = new AbortController();
@@ -110,6 +111,11 @@ export class PreviewSlot {
       return;
     }
     this.pending = undefined;
+    if (!accept()) {
+      this.revoke(image.url);
+      publish({ discarded: true });
+      return;
+    }
     if (this.current) this.revoke(this.current.url);
     this.current = image;
     publish({ image });

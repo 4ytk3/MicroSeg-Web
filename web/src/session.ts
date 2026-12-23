@@ -1,0 +1,184 @@
+import { measurePolygon, newEditor, parseCalibration, type EditorState, type Point } from './polygon.ts';
+import { MAX_BYTES, MAX_PIXELS, type Preview } from './preview.ts';
+
+const FORMAT = 'microseg.session';
+const VERSION = 1;
+const METRIC = {
+  definition: 'pixel-center-including-boundary', version: 1, coordinateUnit: 'px',
+  pixelAreaUnit: 'px²', calibrationUnit: 'nm/px', calibratedAreaUnit: 'nm²',
+};
+
+export const SESSION_MAX_BYTES = 256 * 1024;
+const MAX_POLYGONS = 128;
+const MAX_VERTICES = 256;
+const MAX_TOTAL_VERTICES = 4096;
+const MAX_WORK = 4_000_000;
+
+type Source = Pick<Preview, 'file' | 'width' | 'height'>;
+type SessionPolygon = { id: number; excluded: boolean; points: Point[] };
+type SessionErrorCode = 'sessionInvalid' | 'sessionLimit' | 'sessionMismatch' | 'sessionDraft' | 'sessionCalibration';
+
+export class SessionError extends Error {
+  readonly code: SessionErrorCode;
+
+  constructor(code: SessionErrorCode) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function invalid(): never {
+  throw new SessionError('sessionInvalid');
+}
+
+function limit(): never {
+  throw new SessionError('sessionLimit');
+}
+
+function exactObject(value: unknown, keys: string[]): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)
+    || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) invalid();
+  return value as Record<string, unknown>;
+}
+
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) invalid();
+  return value;
+}
+
+function positiveNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function bounds(width: unknown, height: unknown) {
+  const w = integer(width, 1, MAX_PIXELS);
+  const h = integer(height, 1, MAX_PIXELS);
+  if (w * h > MAX_PIXELS) invalid();
+  return { width: w, height: h };
+}
+
+// JSON.parse keeps the last duplicate key. Check the tokens so even escaped
+// aliases are rejected. A valid sidecar is at most five containers deep.
+function checkJsonKeys(text: string) {
+  const containers: (Set<string> | null)[] = [];
+  for (const [token, quotedKey] of text.matchAll(/("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|[{}\[\]]/g)) {
+    if (token === '{' || token === '[') {
+      containers.push(token === '{' ? new Set() : null);
+      if (containers.length > 5) invalid();
+    } else if (token === '}' || token === ']') {
+      containers.pop();
+    } else if (quotedKey) {
+      const keys = containers.at(-1);
+      const key: string = JSON.parse(quotedKey);
+      if (!keys || keys.has(key)) invalid();
+      keys.add(key);
+    }
+  }
+}
+
+function readPolygons(value: unknown, width: number, height: number, nextId: number): SessionPolygon[] {
+  if (!Array.isArray(value)) invalid();
+  if (value.length > MAX_POLYGONS) limit();
+  const ids = new Set<number>();
+  let total = 0;
+  let work = 0;
+  return value.map(item => {
+    const polygon = exactObject(item, ['id', 'excluded', 'points']);
+    const id = integer(polygon.id, 1, nextId - 1);
+    if (ids.has(id) || typeof polygon.excluded !== 'boolean' || !Array.isArray(polygon.points)
+      || polygon.points.length < 3) invalid();
+    ids.add(id);
+    const count = polygon.points.length;
+    total += count;
+    if (count > MAX_VERTICES || total > MAX_TOTAL_VERTICES) limit();
+    let minX = width, maxX = 0, minY = height, maxY = 0;
+    const points = polygon.points.map(item => {
+      const point = exactObject(item, ['x', 'y']);
+      const x = integer(point.x, 0, width);
+      const y = integer(point.y, 0, height);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      return { x, y };
+    });
+    // Bound pairwise edge checks and scans (including per-row crossing sorts).
+    const rows = Math.min(maxX - minX, maxY - minY);
+    work += count * (count + rows * Math.ceil(Math.log2(count)));
+    if (work > MAX_WORK) limit();
+    return { id, excluded: polygon.excluded, points };
+  });
+}
+
+async function hashOriginal(file: File) {
+  if (file.size > MAX_BYTES) limit();
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function encodeSession(source: Source, editor: EditorState) {
+  if (editor.draft !== null) throw new SessionError('sessionDraft');
+  const calibration = parseCalibration(editor.calibration);
+  if (Number.isNaN(calibration)) throw new SessionError('sessionCalibration');
+  const { width, height } = bounds(source.width, source.height);
+  const { selected } = editor;
+  const nextId = integer(editor.nextId, 1);
+  if (editor.polygons.length > MAX_POLYGONS) limit();
+  const polygons = readPolygons(editor.polygons.map(({ id, excluded, points }) => ({ id, excluded, points })),
+    width, height, nextId);
+  if (selected !== null && !polygons.some(polygon => polygon.id === selected)) invalid();
+  const sha256 = await hashOriginal(source.file);
+  const json = JSON.stringify({
+    format: FORMAT, version: VERSION, image: { width, height, sha256 }, metric: METRIC,
+    calibration, nextId, selected, polygons,
+  });
+  if (new TextEncoder().encode(json).length > SESSION_MAX_BYTES) limit();
+  return json;
+}
+
+export async function loadSession(file: Blob, source: Source): Promise<EditorState> {
+  if (file.size > SESSION_MAX_BYTES) limit();
+  let value: unknown;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    value = JSON.parse(text);
+    checkJsonKeys(text);
+  } catch {
+    invalid();
+  }
+  const doc = exactObject(value, ['format', 'version', 'image', 'metric', 'calibration', 'nextId', 'selected', 'polygons']);
+  if (doc.format !== FORMAT || doc.version !== VERSION) invalid();
+  const metric = exactObject(doc.metric, Object.keys(METRIC));
+  if (Object.entries(METRIC).some(([key, expected]) => metric[key] !== expected)) invalid();
+  const image = exactObject(doc.image, ['width', 'height', 'sha256']);
+  const { width, height } = bounds(image.width, image.height);
+  if (typeof image.sha256 !== 'string' || image.sha256.length !== 64 || /[^0-9a-f]/.test(image.sha256)) invalid();
+  if (width !== source.width || height !== source.height) throw new SessionError('sessionMismatch');
+  const nextId = integer(doc.nextId, 1);
+  const calibration = doc.calibration;
+  if (calibration !== null && !positiveNumber(calibration)) invalid();
+  const shapes = readPolygons(doc.polygons, width, height, nextId);
+  const selected = doc.selected === null ? null : integer(doc.selected, 1, nextId - 1);
+  if (selected !== null && !shapes.some(polygon => polygon.id === selected)) invalid();
+  if (image.sha256 !== await hashOriginal(source.file)) throw new SessionError('sessionMismatch');
+  const polygons = shapes.map(shape => {
+    const pixels = measurePolygon(shape.points, width, height);
+    if (pixels === null) invalid();
+    return { ...shape, pixels };
+  });
+  return { ...newEditor(), calibration: calibration === null ? '' : String(calibration), nextId, selected, polygons };
+}
+
+export function downloadSession(json: string) {
+  const link = document.createElement('a');
+  link.download = `microseg-session-v${VERSION}-${crypto.randomUUID()}.json`;
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  link.href = url;
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
