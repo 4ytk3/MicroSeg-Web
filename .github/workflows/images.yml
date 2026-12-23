@@ -1,0 +1,38 @@
+name: Images checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - 'api/**'
+      - '.github/workflows/images.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify checked-out HEAD
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+      - name: Sync locked image dependencies
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/images-venv"
+          export UV_CACHE_DIR="$RUNNER_TEMP/images-uv-cache"
+          python3.12 -m venv "$RUNNER_TEMP/images-bootstrap"
+          "$RUNNER_TEMP/images-bootstrap/bin/python" -m pip --isolated install --index-url https://pypi.org/simple uv==0.11.13
+          "$RUNNER_TEMP/images-bootstrap/bin/uv" --no-config sync --project api --locked --python "$(command -v python3.12)" --default-index https://pypi.org/simple
+      - name: Run synthetic image tests
+        run: '"$RUNNER_TEMP/images-venv/bin/python" -B -m unittest discover -s api/tests -v'
