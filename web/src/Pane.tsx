@@ -52,6 +52,7 @@ function pointString(points: Point[]) {
 export function Pane({ id, active, image, view, editor, t, lang, activate, open, save, load, fileBusy, children, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
   const captured = useRef<{ pointer: number; rect: DOMRectReadOnly } | null>(null);
@@ -88,6 +89,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   });
 
   useLayoutEffect(() => finishVertexOnUnmount.current, []);
+
+  useLayoutEffect(() => {
+    if ((invalid || sessionLimit) && details.current) details.current.scrollTop = 0;
+  }, [invalid, sessionLimit]);
 
   useEffect(() => {
     const node = viewport.current!;
@@ -493,11 +498,11 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
           <button onClick={reset}>{t.fit}</button>
         </div>
       </div>}
-      <div className="pane-details">
-        {children}
-        {image && editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="editor-error error">{t.polygonIdLimit}</p>}
+      <div className="pane-details" ref={details}>
         {sessionLimit && <p className="editor-error error" role="alert">{t.geometrySessionLimit}</p>}
         {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
+        {children}
+        {image && editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="editor-error error">{t.polygonIdLimit}</p>}
         {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
           supportsMasks={maskSizeSupported(image.width, image.height)}
           focusImage={() => viewport.current?.focus({ preventScroll: true })} />}

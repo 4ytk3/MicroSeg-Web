@@ -408,6 +408,14 @@ def run():
 
         page.set_viewport_size({"width": 390, "height": 750})
         page.get_by_role("button", name="Field comparison").click()
+        # Wait for the viewers' ResizeObservers to apply the stacked Fit scales.
+        page.wait_for_function("""() => [...document.querySelectorAll('.compare .viewport img')].length === 2 &&
+            [...document.querySelectorAll('.compare .viewport img')].every(img => {
+                const { clientWidth, clientHeight } = img.parentElement;
+                const fit = Math.min(clientWidth / img.naturalWidth, clientHeight / img.naturalHeight);
+                const zoom = parseFloat(img.closest('.pane').querySelector('.zoom-value').textContent) / 100;
+                return Math.abs(img.getBoundingClientRect().height - img.naturalHeight * fit * zoom) < 0.1;
+            })""")
         split_geometry = (image_geometry(a), image_geometry(b))
         page.get_by_role("button", name="Switch to dark theme").press("Enter")
         assert (image_geometry(a), image_geometry(b)) == split_geometry
@@ -427,8 +435,24 @@ def run():
         assert active_colors[2] == "#a8c8ff"
         draw(a, [(64, 43)])
         assert (image_geometry(a), image_geometry(b)) == split_geometry
+        details = a.locator(".pane-details")
+        assert details.evaluate("""node => {
+            node.scrollTop = node.scrollHeight;
+            return node.scrollTop > 0 && Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
+        }""")
+        client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
         a.get_by_role("button", name="Commit polygon").click()
-        expect(a.get_by_text("Use at least three points and a simple polygon.")).to_be_attached()
+        warning = a.get_by_role("alert").filter(has_text="Use at least three points and a simple polygon.")
+        warning_in_scrollport = warning.evaluate("""node => {
+            const port = node.closest('.pane-details');
+            const clip = port.getBoundingClientRect();
+            const rect = node.getBoundingClientRect();
+            const top = clip.top + port.clientTop;
+            const left = clip.left + port.clientLeft;
+            return rect.top >= top && rect.bottom <= top + port.clientHeight &&
+                rect.left >= left && rect.right <= left + port.clientWidth;
+        }""")
+        assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         a.get_by_role("button", name="Cancel", exact=True).click()
         assert (image_geometry(a), image_geometry(b)) == split_geometry
@@ -439,6 +463,23 @@ def run():
         expect(calibration_b).to_have_value("")
         b.get_by_role("button", name="New polygon").click()
         keyboard = b.locator(".viewport")
+        b_help = b.get_by_role("button", name="Polygon drawing help")
+        b_help.press("Enter")
+        popover = b.locator(".drawing-popover")
+        expect(popover).to_be_visible()
+        box = popover.bounding_box()
+        image_box = b.get_by_role("img").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        assert image_box["x"] < x < image_box["x"] + image_box["width"]
+        assert image_box["y"] < y < image_box["y"] + image_box["height"]
+        page.mouse.click(x, y)
+        keyboard.press("Escape")
+        expect(popover).to_be_hidden()
+        expect(keyboard).to_have_attribute("data-drawing", "true")
+        vertices_after_help = b.locator(".polygon-draft circle:not(.draw-cursor)").count()
+        assert (warning_in_scrollport, vertices_after_help) == (True, 0), (
+            f"Warning inside scrollport: {warning_in_scrollport}; vertices after clicking help: {vertices_after_help}"
+        )
         keyboard.press("Space")
         keyboard.press("Shift+ArrowRight")
         keyboard.press("Space")
