@@ -18,8 +18,6 @@ FORMATS = {
     b"\xff\xd8": "JPEG",
     b"II*\x00": "TIFF",
     b"MM\x00*": "TIFF",
-    b"II+\x00": "TIFF",
-    b"MM\x00+": "TIFF",
 }
 
 
@@ -29,8 +27,6 @@ def reject_white_is_zero_16bit(data: BytesIO) -> None:
     size = data.seek(0, SEEK_END)
     data.seek(0)
     header = data.read(8)
-    if header[2:3] == b"+":
-        header += data.read(8)
     tags = TiffImagePlugin.ImageFileDirectory_v2(header)
     if not len(header) <= tags.next < size:
         raise ValueError("Invalid TIFF directory offset")
@@ -45,13 +41,22 @@ def reject_white_is_zero_16bit(data: BytesIO) -> None:
 
 def render_preview(data: BytesIO) -> tuple[bytes, int]:
     data.seek(0)
-    signature = data.read(8)
-    if not signature:
+    header = data.read(25)
+    if not header:
         raise HTTPException(422, "Empty image")
+    if header.startswith((b"II+\x00", b"MM\x00+")):
+        raise HTTPException(415, "BigTIFF is unsupported")
     format_name = next((name for prefix, name in FORMATS.items()
-                        if signature.startswith(prefix)), None)
+                        if header.startswith(prefix)), None)
     if format_name is None:
         raise HTTPException(415, "Unsupported image format")
+    depth = 8
+    if format_name == "PNG" and header[12:16] == b"IHDR":
+        png_depth = header[24:25]
+        if png_depth in (b"\x01", b"\x02", b"\x04"):
+            raise HTTPException(415, "PNG bit depths below 8 are unsupported")
+        if png_depth == b"\x10":
+            depth = 16
     data.seek(0)
 
     try:
@@ -63,7 +68,6 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
             if getattr(image, "is_animated", False):
                 raise HTTPException(415, "Multiple frames are unsupported")
 
-            depth = 8
             if format_name == "TIFF":
                 tags = image.tag_v2
                 bits = tags.get(258, (1,))
@@ -73,8 +77,6 @@ def render_preview(data: BytesIO) -> tuple[bytes, int]:
                     raise HTTPException(415, "Unsupported TIFF layout")
                 depth = bits[0]
             elif format_name == "PNG":
-                data.seek(24)
-                depth = 16 if data.read(1) == b"\x10" else 8
                 if depth == 16 and image.mode == "RGB" and "transparency" in image.info:
                     # Pillow reduces RGB samples to 8 bits before conversion,
                     # losing the exact 16-bit color-key match.

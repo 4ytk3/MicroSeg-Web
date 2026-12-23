@@ -2,12 +2,14 @@ import http.client
 import io
 from pathlib import Path
 import shutil
+import struct
 import select
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
@@ -144,12 +146,32 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(self.assert_preview(self.server.preview(output.getvalue()), 8, "L"),
                          [42] * 6)
 
+    def test_rejects_sub_8_bit_png_and_bigtiff(self):
+        def chunk(kind, payload):
+            return (struct.pack(">I", len(payload)) + kind + payload
+                    + struct.pack(">I", zlib.crc32(kind + payload)))
+
+        for depth in (1, 2, 4):
+            with self.subTest(depth=depth):
+                source = (b"\x89PNG\r\n\x1a\n"
+                          + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, depth, 0, 0, 0, 0))
+                          + chunk(b"tRNS", b"\x00\x01")
+                          + chunk(b"IDAT", zlib.compress(bytes((0, 1 << (8 - depth)))))
+                          + chunk(b"IEND", b""))
+                self.assert_error(self.server.preview(source), 415)
+        for mode, signature in (("I;16", b"II+\x00"), ("I;16B", b"MM\x00+")):
+            with self.subTest(mode=mode):
+                output = io.BytesIO()
+                Image.new(mode, (3, 2), 42).save(output, "TIFF", big_tiff=True)
+                self.assertTrue(output.getvalue().startswith(signature))
+                self.assert_error(self.server.preview(output.getvalue()), 415)
+
     def test_png_preserves_alpha(self):
         palette = Image.new("P", (1, 1))
-        palette.putpalette([255, 0, 0])
+        palette.putpalette([255, 0, 0] + [0] * (255 * 3))
         for source, options, pixel in [
             (Image.new("RGBA", (1, 1), (255, 0, 0, 0)), {}, (255, 0, 0, 0)),
-            (palette, {"transparency": b"\x00"}, (255, 0, 0, 0)),
+            (palette, {"bits": 8, "transparency": b"\x00"}, (255, 0, 0, 0)),
             (Image.new("RGB", (1, 1), (255, 0, 0)), {"transparency": (255, 0, 0)}, (255, 0, 0, 0)),
             (Image.new("LA", (1, 1), (42, 127)), {}, (42, 42, 42, 127)),
         ]:
