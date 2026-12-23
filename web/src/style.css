@@ -1,5 +1,9 @@
 * { box-sizing: border-box; }
 body { margin: 0; font: 13px/1.5 system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+html:lang(ja) body {
+  font-family: "Hiragino Sans", "Yu Gothic UI", Meiryo, "Noto Sans JP", "Noto Sans CJK JP",
+    IPAPGothic, "IPA Gothic", system-ui, sans-serif;
+}
 button { font: inherit; }
 .app {
   --bg: #17191b; --surface: #1d2022; --track: #181a1c; --line: #33373a;
