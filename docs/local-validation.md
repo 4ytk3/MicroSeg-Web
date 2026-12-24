@@ -32,6 +32,20 @@ node --experimental-strip-types --test web/test/*.test.mjs
 python3.12 -B -m unittest discover -s tests
 ```
 
+## 実ブラウザーでのローカル往復確認
+
+ビルド済みの `web/dist`、依存関係を導入済みの `api/.venv`、uv キャッシュ内の Playwright と Pillow、対応する Chromium が必要です。すべて準備済みの環境で、リポジトリのルートから実行します。
+
+```sh
+uv run --offline --no-project --with playwright --with pillow python -B web/test/local-roundtrip.py
+```
+
+実際の API を手動モードで起動し、その回に割り当てられたループバックポートでビルド済み UI を開きます。合成 PNG と 16 ビット TIFF の表示、面積と校正、除外と取り消し、CSV の ID と計測値、マスク PNG の ID と画素を照合します。新しいブラウザーコンテキストで元画像を開き直して JSON を復元し、同じ寸法とプレビューを持つ別の TIFF では既存の編集を維持したまま復元が拒否されることを確認します。
+
+ブラウザーが許可する HTTP リクエストは、起動した API と同じスキーム、ホスト、ポートのトップページ、ビルド資産、画像プレビューに限定します。許可したリクエストは Playwright が実際の API に送り、応答を Chromium に渡します。リダイレクトの追跡、サービスワーカー、WebSocket、外部リソースの読み込みを遮断し、Chromium の名前解決も抑止します。Chromium 本体の IPv6 到達性プローブは、OS に経路を問い合わせるソケット操作で、HTTP や画像の送信とは別です。この確認は OS レベルのネットワーク隔離を提供しません。
+
+成功時は `PASS local browser round trip` を表示します。失敗時は終了コード 1 と検査名または例外の種類を返します。ダウンロードは一時ディレクトリに置きます。この確認の範囲は Chromium の手動ポリゴン編集です。
+
 ## シナリオと合格条件
 
 | シナリオ | 照合する結果 |
