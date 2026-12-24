@@ -2,14 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
-import { maskSizeSupported } from './polygonExport';
-import { useMaskTools } from './useMaskTools';
 import type { Copy } from './copy';
+import { wheelAction, type WheelMode } from './navigation';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
+import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
+import { useMaskTools } from './useMaskTools';
 
 export type FileFeedback = {
   notice?: { key: keyof Copy; error?: boolean };
@@ -31,6 +32,7 @@ type Props = {
   editor: EditorState;
   t: Copy;
   lang: string;
+  wheelMode: WheelMode;
   activate: () => void;
   open: () => void;
   save: () => void;
@@ -43,7 +45,7 @@ type Props = {
 };
 
 type Drag = { pointer: number } & (
-  { kind: 'pan'; x: number; y: number; moved: boolean; outline: number | null }
+  { kind: 'pan'; x: number; y: number; moved: boolean; outline: number | null; temporary: boolean }
   | { kind: 'vertex'; polygon: Polygon; index: number; offsetX: number; offsetY: number }
 );
 
@@ -66,12 +68,14 @@ function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, wheelMode, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
+  const space = useRef<{ used: boolean } | null>(null);
+  const gestureScale = useRef<number | null>(null);
   const captured = useRef<{ pointer: number; rect: DOMRectReadOnly } | null>(null);
   const finishVertexOnUnmount = useRef(() => {
     if (drag.current?.kind === 'vertex') geometryActivity(false);
@@ -135,21 +139,72 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
   }, []);
 
   useEffect(() => {
+    const resetNavigationInput = () => {
+      space.current = null;
+      gestureScale.current = null;
+    };
+    window.addEventListener('blur', resetNavigationInput);
+    return () => window.removeEventListener('blur', resetNavigationInput);
+  }, []);
+
+  useEffect(() => {
     const node = viewport.current!;
+    const zoomFrom = (factor: number, rect: DOMRectReadOnly, x?: number, y?: number) =>
+      update(old => zoomAt(old, factor,
+        x === undefined ? 0 : x - rect.left - rect.width / 2,
+        y === undefined ? 0 : y - rect.top - rect.height / 2, scale));
     const wheel = (event: WheelEvent) => {
-      if (!scale || event.ctrlKey || event.metaKey) return;
-      if (captured.current) { event.preventDefault(); return; }
+      if (!scale || event.metaKey || event.defaultPrevented) return;
+      // Read deltaMode first because some browsers adapt delta units on access.
+      const { deltaMode, deltaX, deltaY } = event;
+      if (!deltaX && !deltaY) return;
       event.preventDefault();
+      if (captured.current || (event.ctrlKey && gestureScale.current !== null)) return;
       activate();
       const rect = node.getBoundingClientRect();
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-      const factor = Math.exp(-Math.max(-300, Math.min(300, event.deltaY * unit)) * 0.002);
-      update(old => zoomAt(old, factor, event.clientX - rect.left - rect.width / 2,
-        event.clientY - rect.top - rect.height / 2, scale));
+      const unitY = deltaMode === 1 ? 16 : deltaMode === 2 ? rect.height : 1;
+      if (wheelAction(event, wheelMode) === 'pan') {
+        const unitX = deltaMode === 2 ? rect.width : unitY;
+        update(old => pan(old, -deltaX * unitX, -deltaY * unitY, scale));
+      } else if (deltaY) {
+        const factor = Math.exp(-Math.max(-300, Math.min(300, deltaY * unitY)) * 0.002);
+        zoomFrom(factor, rect, event.clientX, event.clientY);
+      }
+    };
+    const gestureStart = (event: Event) => {
+      if (!scale || event.defaultPrevented) return;
+      event.preventDefault();
+      gestureScale.current = 1;
+    };
+    const gestureChange = (event: Event) => {
+      const previous = gestureScale.current;
+      if (previous === null) return;
+      event.preventDefault();
+      const { scale: next, clientX, clientY } = event as Event & {
+        scale: number; clientX?: number; clientY?: number;
+      };
+      if (!Number.isFinite(next) || next <= 0) return;
+      gestureScale.current = next;
+      if (!scale || captured.current || next === previous) return;
+      activate();
+      zoomFrom(next / previous, node.getBoundingClientRect(), clientX, clientY);
+    };
+    const gestureEnd = (event: Event) => {
+      if (gestureScale.current === null) return;
+      event.preventDefault();
+      gestureScale.current = null;
     };
     node.addEventListener('wheel', wheel, { passive: false });
-    return () => node.removeEventListener('wheel', wheel);
-  }, [activate, scale, update]);
+    node.addEventListener('gesturestart', gestureStart, { passive: false });
+    node.addEventListener('gesturechange', gestureChange, { passive: false });
+    node.addEventListener('gestureend', gestureEnd, { passive: false });
+    return () => {
+      node.removeEventListener('wheel', wheel);
+      node.removeEventListener('gesturestart', gestureStart);
+      node.removeEventListener('gesturechange', gestureChange);
+      node.removeEventListener('gestureend', gestureEnd);
+    };
+  }, [activate, scale, update, wheelMode]);
 
   function changeEditor(change: (old: EditorState) => EditorState) {
     updateEditor(old => {
@@ -273,9 +328,18 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
   }
 
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (!scale || event.button !== 0 || !event.isPrimary || drag.current || tools.gesture.current) return;
+    if (!scale || (event.button !== 0 && event.button !== 1) || !event.isPrimary) return;
+    if (event.button === 1) event.preventDefault();
+    if (space.current) space.current.used = true;
+    if (drag.current || tools.gesture.current) return;
     activate();
     event.currentTarget.focus({ preventScroll: true });
+    if (event.button === 1 || space.current) {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY,
+        moved: false, outline: null, temporary: true };
+      return;
+    }
     setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
     if (tools.tool && !suggestionDisabled) {
@@ -301,7 +365,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     } else {
       if (draft) captured.current = { pointer: event.pointerId, rect };
       drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
-        outline: outline === null ? null : Number(outline) };
+        outline: outline === null ? null : Number(outline), temporary: false };
     }
   }
 
@@ -320,7 +384,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     }
     const dx = event.clientX - previous.x;
     const dy = event.clientY - previous.y;
-    if ((draft || previous.outline !== null) && !previous.moved && Math.hypot(dx, dy) <= 3) return;
+    if (!previous.moved && Math.hypot(dx, dy) <= 3) return;
     captured.current = null;
     drag.current = { ...previous, x: event.clientX, y: event.clientY, moved: true };
     update(old => pan(old, dx, dy, scale));
@@ -345,7 +409,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       if (point) applyVertex(previous.polygon, previous.index, draggedPoint(point, previous));
       return;
     }
-    if (previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 3) return;
+    if (previous.temporary || previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 3) return;
     if (previous.outline !== null) changeEditor(old => ({ ...old, selected: previous.outline }));
     else if (draft && point) {
       const { x, y } = point;
@@ -385,25 +449,30 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
 
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.code === 'Space' || event.key === ' ') {
+      // Defer the keyboard edit until release, when we know whether Space panned.
+      if (!event.repeat) space.current = { used: !!drag.current || !!tools.gesture.current };
+      event.preventDefault();
+      return;
+    }
     const delta = arrows[event.key];
     const step = event.shiftKey ? 10 : 1;
     if (captured.current && event.key === 'Escape') interruptGeometry();
     else if (event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
-    else if (tools.tool && tools.cursor && (delta || event.key === ' ')) {
-      if (!tools.gesture.current && delta) {
+    else if (tools.tool && tools.cursor && delta) {
+      if (!tools.gesture.current) {
         const point = pixelPoint({ x: tools.cursor.x + delta[0] * step, y: tools.cursor.y + delta[1] * step });
         tools.setCursor(point);
         revealPixel(point);
-      } else if (!delta) tools.applyCursor(tools.cursor);
+      }
     } else if (draft && event.key === 'Enter') commit();
     else if (draft && event.key === 'Escape') cancel();
     else if (draft && event.key === 'Backspace') {
       setPolygonWarning(null);
       changeEditor(old => old.draft ? { ...old, draft: old.draft.slice(0, -1) } : old);
-    } else if (draft && (delta || event.key === ' ')) {
+    } else if (draft && delta) {
       const point = cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2);
-      if (delta) setCursor(boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step));
-      else addPoint(point);
+      setCursor(boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step));
     } else if (delta) {
       activate();
       update(old => pan(old, delta[0] * 24, delta[1] * 24, scale));
@@ -412,6 +481,17 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     else if (event.key === '0') reset();
     else return;
     event.preventDefault();
+  }
+
+  function keyup(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.code !== 'Space' && event.key !== ' ') return;
+    const held = space.current;
+    space.current = null;
+    if (!held) return;
+    event.preventDefault();
+    if (held.used || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
+    else if (draft) addPoint(cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2));
   }
 
   function history(redo: boolean) {
@@ -474,7 +554,10 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
         aria-describedby={tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel'
           ? `mask-help-${id}` : undefined}
         aria-description={draft ? t.drawing : tools.tool ? (tools.tool === 'addPixel' || tools.tool === 'removePixel' ? t.brushKeys : t.promptKeys) : undefined}
-        onKeyDown={keydown} onPointerDown={start} onPointerMove={move}
+        onKeyDown={keydown} onKeyUp={keyup}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) space.current = null; }}
+        onAuxClick={event => { if (scale && event.button === 1) event.preventDefault(); }}
+        onPointerDown={start} onPointerMove={move}
         onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
         {image ? (
           <>

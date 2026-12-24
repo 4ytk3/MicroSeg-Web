@@ -164,16 +164,80 @@ def run():
         choose(a.get_by_role("button", name="Open image"), "=1+1,synthetic-a.png", source_a)
         expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 160)
         expect(page.get_by_text("16 bit", exact=True)).to_be_visible()
-        a.locator(".viewport").hover()
-        page.mouse.wheel(0, -160)
-        expect(a.locator(".zoom-value")).not_to_have_text("100%")
+        viewport = a.locator(".viewport")
+        viewport.scroll_into_view_if_needed()
+        box = viewport.bounding_box()
+
+        def wheel(target, dx=0, dy=0, ctrl=False):
+            return target.evaluate("""(node, [deltaX, deltaY, ctrlKey]) => {
+                const { x, y, width, height } = node.getBoundingClientRect();
+                const event = new WheelEvent('wheel', { deltaX, deltaY, ctrlKey,
+                    clientX: x + width * 0.4, clientY: y + height * 0.6, bubbles: true, cancelable: true });
+                return !node.dispatchEvent(event);
+            }""", [dx, dy, ctrl])
+
+        zoom = a.locator(".zoom-value")
+        a.get_by_role("button", name="Fit", exact=True).click()
+        assert wheel(viewport, dx=8, dy=-13)
+        expect(zoom).to_have_text("100%")
+        scrolled = image_geometry(a)
+        a.get_by_role("button", name="Fit", exact=True).click()
+        fit = image_geometry(a)
+        assert abs(scrolled["x"] - fit["x"] + 8) < 0.05
+        assert abs(scrolled["y"] - fit["y"] - 13) < 0.05
+        assert not wheel(banner, dy=-100, ctrl=True)
+        assert wheel(viewport, dy=-100, ctrl=True)
+        expect(zoom).to_have_text("122%")
+        pinched = image_geometry(a)
+        anchor_x = box["x"] + box["width"] * 0.4
+        anchor_y = box["y"] + box["height"] * 0.6
+        for axis, anchor, length in (("x", anchor_x, "width"), ("y", anchor_y, "height")):
+            assert abs((anchor - pinched[axis]) / pinched[length] - (anchor - fit[axis]) / fit[length]) < 0.0001
+
+        def gesture(name, scale):
+            return viewport.evaluate("""(node, [name, scale]) => {
+                const event = new Event(name, { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'scale', { value: scale });
+                return !node.dispatchEvent(event);
+            }""", [name, scale])
+
+        a.get_by_role("button", name="Fit", exact=True).click()
+        assert gesture("gesturestart", 1)
+        assert gesture("gesturechange", 1.25)
+        expect(zoom).to_have_text("125%")
+        assert wheel(viewport, dy=-100, ctrl=True)
+        assert gesture("gesturechange", 1.5)
+        expect(zoom).to_have_text("150%")
+        assert gesture("gestureend", 1.5)
+        assert wheel(viewport, dy=-100, ctrl=True)
+        expect(zoom).to_have_text("183%")
+
+        def scroll_mode(mode):
+            banner.get_by_role("button", name="Workspace help").click()
+            dialog = page.get_by_role("dialog", name="Workspace help")
+            dialog.get_by_role("combobox", name="Scroll input").select_option(mode)
+            dialog.get_by_role("button", name="Close").click()
+            a.get_by_role("button", name="Fit", exact=True).click()
+
+        scroll_mode("mouse")
+        assert wheel(viewport, dy=-25)
+        expect(zoom).to_have_text("105%")
+        scroll_mode("trackpad")
+        assert wheel(viewport, dy=-120)
+        expect(zoom).to_have_text("100%")
+        assert image_geometry(a)["inline"] != fit["inline"]
+        scroll_mode("auto")
+        assert wheel(viewport, dy=-120)
+        expect(zoom).to_have_text("127%")
         a.get_by_role("button", name="Fit", exact=True).click()
         a.get_by_role("button", name="Zoom in").press("Enter")
         expect(a.locator(".zoom-value")).to_have_text("125%")
-        viewport = a.locator(".viewport")
-        box = viewport.bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         initial = a.get_by_role("img").evaluate("(img) => img.style.transform")
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] / 2 + 2, box["y"] + box["height"] / 2)
+        page.mouse.up()
+        assert a.get_by_role("img").evaluate("(img) => img.style.transform") == initial
         page.mouse.down()
         page.mouse.move(
             box["x"] + box["width"] / 2 + 40, box["y"] + box["height"] / 2 + 20
@@ -214,6 +278,12 @@ def run():
         expect(b.locator(".pane-badge")).to_have_text("B")
         expect(b.locator(".filename")).to_have_css("text-align", "start")
         expect(page.get_by_text("8 bit", exact=True)).to_be_visible()
+        before_scroll = image_geometry(b)
+        assert wheel(b_viewport, dx=7, dy=11)
+        expect(b.locator(".zoom-value")).to_have_text("100%")
+        assert image_geometry(b)["inline"] != before_scroll["inline"]
+        assert image_geometry(a) == before_second
+        b.get_by_role("button", name="Fit", exact=True).click()
         narrow_help = banner.get_by_role("button", name="Workspace help")
         page.evaluate("window.scrollTo(0, 0)")
         compare_help_box = narrow_help.bounding_box()
@@ -250,6 +320,40 @@ def run():
                 page.mouse.click(*image_point(field, x, y))
                 if expected_geometry is not None:
                     assert image_geometry(field) == expected_geometry
+
+        draw(a, [(64, 43)])
+        draft_points = viewport.locator(".polygon-draft polyline")
+        for button in ("left", "middle"):
+            x, y = image_point(a, 64, 43)
+            before_pan = image_geometry(a)
+            if button == "left":
+                page.keyboard.down("Space")
+            page.mouse.move(x, y)
+            page.mouse.down(button=button)
+            page.mouse.move(x + 20, y + 12)
+            if button == "left":
+                page.keyboard.up("Space")
+            page.mouse.up(button=button)
+            assert image_geometry(a)["inline"] != before_pan["inline"]
+            expect(draft_points).to_have_attribute("points", "64,43")
+        page.mouse.click(*image_point(a, 74, 49))
+        expect(draft_points).to_have_attribute("points", "64,43 74,49")
+        viewport.evaluate("""node => node.addEventListener('pointerdown', event => {
+            node.dataset.testPointer = event.pointerId;
+        }, { once: true })""")
+        x, y = image_point(a, 70, 46)
+        page.mouse.move(x, y)
+        page.mouse.down(button="middle")
+        page.mouse.move(x + 1, y)
+        viewport.evaluate("node => node.releasePointerCapture(Number(node.dataset.testPointer))")
+        before_release = image_geometry(a)
+        page.mouse.move(*image_point(a, 80, 55))
+        page.mouse.up(button="middle")
+        assert image_geometry(a) == before_release
+        viewport.press("Space")
+        expect(draft_points).to_have_attribute("points", "64,43 74,49 74,49")
+        viewport.press("Escape")
+        viewport.press("0")
 
         def select(field, number):
             return field.get_by_role("button", name=f"Polygon {number}", exact=True)
@@ -389,7 +493,7 @@ def run():
         # Cursor-anchored zoom clips the focused handle without clicking elsewhere.
         box = viewport.bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.75)
-        page.mouse.wheel(0, -160)
+        page.mouse.wheel(0, -200)
         expect(a.locator(".zoom-value")).not_to_have_text("100%")
         expect(viewport).to_be_focused()
         hidden = a.locator('.vertex[data-vertex="2"]')
@@ -672,6 +776,9 @@ def run():
         japanese_help.press("Enter")
         japanese_dialog = page.get_by_role("dialog", name="操作ヘルプ")
         expect(japanese_dialog).to_be_visible()
+        expect(japanese_dialog.get_by_role("combobox", name="スクロール入力").locator("option")).to_have_text(
+            ["自動", "マウス", "トラックパッド"]
+        )
         expect(japanese_dialog.get_by_role("heading", level=3)).to_have_text(
             ["視野とファイル", "移動と拡大・縮小", "ポリゴンの編集", "マスク候補とブラシ"]
         )

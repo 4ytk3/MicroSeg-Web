@@ -120,12 +120,12 @@ try {
     const rect = await pane.getByRole('img').boundingBox();
     return [rect.x + (x + .5) * rect.width / width, rect.y + (y + .5) * rect.height / height];
   }
-  async function drag(pane, x, y, endX, endY) {
+  async function drag(pane, x, y, endX, endY, button = 'left') {
     const end = await point(pane, endX, endY);
     await page.mouse.move(...await point(pane, x, y));
-    await page.mouse.down();
+    await page.mouse.down({ button });
     await page.mouse.move(...end);
-    await page.mouse.up();
+    await page.mouse.up({ button });
   }
   async function download(control) {
     const pending = page.waitForEvent('download');
@@ -163,6 +163,13 @@ try {
   await view(a).press('ArrowRight');
   await view(a).press('Space');
   await click(a, 'Box');
+  const beforeSpacePan = await a.getByRole('img').boundingBox();
+  await page.keyboard.down('Space');
+  await drag(a, 5, 5, 6, 6);
+  await page.keyboard.up('Space');
+  assert.notDeepEqual(await a.getByRole('img').boundingBox(), beforeSpacePan);
+  assert.equal(await button(a, 'Get suggestions').isEnabled(), true);
+  await click(a, 'Fit');
   await drag(a, 15, 11, 0, 0);
   await click(a, 'Get suggestions');
   await button(a, 'Candidate 2 · 16 pixels').waitFor();
@@ -201,6 +208,11 @@ try {
   await a.getByText('160 nm²', { exact: true }).waitFor();
   await click(row(a, 'Mask 1'), 'Mask 1');
   await click(a, 'Add pixels');
+  const beforeMiddlePan = await a.getByRole('img').boundingBox();
+  await drag(a, 0, 0, 1, 0, 'middle');
+  assert.notDeepEqual(await a.getByRole('img').boundingBox(), beforeMiddlePan);
+  await assertPng(a, 'Mask 1', inside);
+  await click(a, 'Fit');
   await page.mouse.move(...await point(a, 0, 0));
   await page.mouse.down();
   await view(a).press('+');
