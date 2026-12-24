@@ -340,6 +340,35 @@ try {
     assert.equal(await button(pane, 'Accept candidate').count(), 0);
   }
   await keyboardPrompt(a);
+  hold = true;
+  held = undefined;
+  await click(a, 'Get suggestions');
+  await until(() => held);
+  const beforeNavigation = await b.getByRole('img').boundingBox();
+  await drag(b, 5, 5, 6, 6, 'middle');
+  assert.equal(await a.getAttribute('data-active'), 'true', 'Middle pan must preserve the prompt pane');
+  assert.notDeepEqual(await b.getByRole('img').boundingBox(), beforeNavigation);
+  for (const options of [{ deltaX: 8, deltaY: 12 }, { deltaY: -100 }, { deltaY: -30, ctrlKey: true }]) {
+    await view(b).dispatchEvent('wheel', { ...options, bubbles: true, cancelable: true });
+    assert.equal(await a.getAttribute('data-active'), 'true');
+  }
+  await view(b).evaluate(node => {
+    for (const [type, scale] of [['gesturestart', 1], ['gesturechange', 1.2], ['gestureend', 1.2]]) {
+      const event = new Event(type, { cancelable: true });
+      Object.defineProperty(event, 'scale', { value: scale });
+      node.dispatchEvent(event);
+    }
+  });
+  assert.equal(await a.getAttribute('data-active'), 'true');
+  hold = false;
+  await held.route.fulfill(held.result);
+  await button(a, 'Accept candidate').waitFor();
+  assert.equal(await button(a, 'Positive point').getAttribute('aria-pressed'), 'true');
+  await click(a, 'Cancel suggestions');
+  await view(b).press('0');
+  await selectField('A');
+
+  await keyboardPrompt(a);
   await delayed(a, () => click(a, 'Cancel suggestions'));
   await keyboardPrompt(a);
   await delayed(a, async () => {

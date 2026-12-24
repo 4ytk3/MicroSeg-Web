@@ -1,4 +1,9 @@
 export type WheelMode = 'auto' | 'mouse' | 'trackpad';
+export type HeldSpace = { used: boolean };
+
+export function isSpace({ code, key }: Pick<KeyboardEvent, 'code' | 'key'>) {
+  return code === 'Space' || key === ' ';
+}
 
 export function wheelAction({ ctrlKey, deltaMode, deltaX, deltaY }: WheelEvent, mode: WheelMode) {
   if (ctrlKey) return 'zoom';

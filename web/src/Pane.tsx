@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import type { Copy } from './copy';
-import { wheelAction, type WheelMode } from './navigation';
+import { isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
@@ -33,6 +33,7 @@ type Props = {
   t: Copy;
   lang: string;
   wheelMode: WheelMode;
+  heldSpace: RefObject<HeldSpace | null>;
   activate: () => void;
   open: () => void;
   save: () => void;
@@ -68,13 +69,13 @@ function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, wheelMode, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
-  const space = useRef<{ used: boolean } | null>(null);
+  const spaceEdit = useRef(false);
   const gestureScale = useRef<number | null>(null);
   const captured = useRef<{ pointer: number; rect: DOMRectReadOnly } | null>(null);
   const finishVertexOnUnmount = useRef(() => {
@@ -140,7 +141,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
 
   useEffect(() => {
     const resetNavigationInput = () => {
-      space.current = null;
+      spaceEdit.current = false;
       gestureScale.current = null;
     };
     window.addEventListener('blur', resetNavigationInput);
@@ -160,7 +161,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       if (!deltaX && !deltaY) return;
       event.preventDefault();
       if (captured.current || (event.ctrlKey && gestureScale.current !== null)) return;
-      activate();
+      if (heldSpace.current) heldSpace.current.used = true;
       const rect = node.getBoundingClientRect();
       const unitY = deltaMode === 1 ? 16 : deltaMode === 2 ? rect.height : 1;
       if (wheelAction(event, wheelMode) === 'pan') {
@@ -174,6 +175,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     const gestureStart = (event: Event) => {
       if (!scale || event.defaultPrevented) return;
       event.preventDefault();
+      if (heldSpace.current) heldSpace.current.used = true;
       gestureScale.current = 1;
     };
     const gestureChange = (event: Event) => {
@@ -186,7 +188,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       if (!Number.isFinite(next) || next <= 0) return;
       gestureScale.current = next;
       if (!scale || captured.current || next === previous) return;
-      activate();
+      if (heldSpace.current) heldSpace.current.used = true;
       zoomFrom(next / previous, node.getBoundingClientRect(), clientX, clientY);
     };
     const gestureEnd = (event: Event) => {
@@ -204,7 +206,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       node.removeEventListener('gesturechange', gestureChange);
       node.removeEventListener('gestureend', gestureEnd);
     };
-  }, [activate, scale, update, wheelMode]);
+  }, [heldSpace, scale, update, wheelMode]);
 
   function changeEditor(change: (old: EditorState) => EditorState) {
     updateEditor(old => {
@@ -329,17 +331,19 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (!scale || (event.button !== 0 && event.button !== 1) || !event.isPrimary) return;
-    if (event.button === 1) event.preventDefault();
-    if (space.current) space.current.used = true;
-    if (drag.current || tools.gesture.current) return;
-    activate();
-    event.currentTarget.focus({ preventScroll: true });
-    if (event.button === 1 || space.current) {
+    const temporary = event.button === 1 || !!heldSpace.current;
+    if (temporary) {
+      event.preventDefault();
+      if (heldSpace.current) heldSpace.current.used = true;
+      if (drag.current || tools.gesture.current) return;
       event.currentTarget.setPointerCapture(event.pointerId);
       drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY,
         moved: false, outline: null, temporary: true };
       return;
     }
+    if (drag.current || tools.gesture.current) return;
+    activate();
+    event.currentTarget.focus({ preventScroll: true });
     setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
     if (tools.tool && !suggestionDisabled) {
@@ -449,9 +453,9 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
 
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.code === 'Space' || event.key === ' ') {
+    if (isSpace(event)) {
       // Defer the keyboard edit until release, when we know whether Space panned.
-      if (!event.repeat) space.current = { used: !!drag.current || !!tools.gesture.current };
+      if (!event.repeat) spaceEdit.current = !drag.current && !tools.gesture.current;
       event.preventDefault();
       return;
     }
@@ -484,12 +488,11 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
   }
 
   function keyup(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.code !== 'Space' && event.key !== ' ') return;
-    const held = space.current;
-    space.current = null;
-    if (!held) return;
+    if (!isSpace(event)) return;
+    const edit = spaceEdit.current;
+    spaceEdit.current = false;
+    if (!edit || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    if (held.used || event.altKey || event.ctrlKey || event.metaKey) return;
     if (tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
     else if (draft) addPoint(cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2));
   }
@@ -555,7 +558,8 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
           ? `mask-help-${id}` : undefined}
         aria-description={draft ? t.drawing : tools.tool ? (tools.tool === 'addPixel' || tools.tool === 'removePixel' ? t.brushKeys : t.promptKeys) : undefined}
         onKeyDown={keydown} onKeyUp={keyup}
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) space.current = null; }}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) spaceEdit.current = false; }}
+        onClick={scale ? event => event.stopPropagation() : undefined}
         onAuxClick={event => { if (scale && event.button === 1) event.preventDefault(); }}
         onPointerDown={start} onPointerMove={move}
         onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
