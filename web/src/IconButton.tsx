@@ -9,6 +9,7 @@ const paths = {
   suggest: 'M8 1.5 9.7 6.3 14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7Z',
   single: 'M2 3h12v10H2z',
   split: 'M2 3h12v10H2zM8 3v10',
+  filmstrip: 'M1.5 4h13v8h-13zM6 4v8m4-8v8',
   replace: 'M1.5 12.5v-9h9m-9 7 3-3 3 3m2-3h5m-2-2 2 2-2 2m2 3H9.5m2-2-2 2 2 2',
   save: 'M8 2v8m-3-3 3 3 3-3m-9 3v4h12v-4',
   load: 'M8 10V2M5 5l3-3 3 3m-9 5v4h12v-4',

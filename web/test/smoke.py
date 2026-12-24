@@ -267,6 +267,7 @@ def run():
         page.mouse.up()
         panned = a.get_by_role("img").evaluate("(img) => img.style.transform")
         assert panned != initial
+        before_filmstrip_view = source_view(a)
 
         page.get_by_role("button", name="Field comparison").click()
         assert a.locator(".viewport").bounding_box()["y"] == b.locator(".viewport").bounding_box()["y"]
@@ -384,7 +385,7 @@ def run():
         page.get_by_role("button", name="Field A").click()
         expect(a.locator(".zoom-value")).to_have_text("125%")
         expect(a.get_by_role("img")).to_be_visible()
-        assert a.get_by_role("img").evaluate("(img) => img.style.transform") == panned
+        assert source_view(a) == before_filmstrip_view
         a.locator(".viewport").press("0")
         expect(a.locator(".zoom-value")).to_have_text("100%")
 
@@ -1173,9 +1174,544 @@ def run():
         expect(select(b, 2)).to_have_attribute("aria-pressed", "true")
         expect(selection).to_contain_text("100 px²")
         assert b.locator(".polygon-line").evaluate_all("nodes => nodes.map(node => node.getAttribute('points'))") == outlines
+        filmstrip_presentation(page, same_size)
+        filmstrip_transition_focus(page, same_size)
+        desktop_filmstrip(page, same_size)
+        filmstrip(page, source_a, source_b, same_size)
+        sticky_toolbar(page, same_size)
+        compare_keyboard_focus(page, same_size)
         assert not errors, errors
         browser.close()
     print("Viewer browser smoke passed")
+
+
+def source_view(field):
+    return field.get_by_role("img").evaluate("""img => {
+        const rect = img.getBoundingClientRect();
+        const view = img.parentElement.getBoundingClientRect();
+        const zoom = parseFloat(img.closest('.pane').querySelector('.zoom-value').textContent) / 100;
+        const scale = rect.width / img.naturalWidth / zoom;
+        return [zoom, (rect.x + (rect.width - view.width) / 2 - view.x) / scale,
+                      (rect.y + (rect.height - view.height) / 2 - view.y) / scale]
+            .map(value => Number(value.toFixed(3)));
+    }""")
+
+
+def filmstrip_presentation(page, source):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(f"{ORIGIN}/?presentation#token={TOKEN}")
+    page.get_by_role("button", name="EN", exact=True).click()
+    banner = page.get_by_role("banner")
+    add = banner.get_by_role("button", name="Add images", exact=True)
+    ab = banner.get_by_role("group", name="Field", exact=True)
+    strip = page.get_by_role("region", name="Filmstrip", exact=True)
+
+    def add_images(*names):
+        with page.expect_file_chooser() as chooser:
+            add.click()
+        chooser.value.set_files([{"name": name, "mimeType": "image/png", "buffer": source} for name in names])
+
+    expect(ab).to_have_count(0)
+    add_images("duplicate.png", "duplicate.png")
+    thumbnails = strip.get_by_role("button")
+    expect(thumbnails).to_have_count(2)
+    expect(ab.get_by_role("button")).to_have_count(2)
+    a_label, b_label = [thumb.get_attribute("aria-label") for thumb in (thumbnails.nth(0), thumbnails.nth(1))]
+    assert a_label != b_label and all("duplicate.png" in label for label in (a_label, b_label))
+
+    add_images("third.png")
+    third = strip.get_by_role("button", name="third.png", exact=True)
+    expect(thumbnails).to_have_count(3)
+    expect(ab).to_have_count(0)
+    third.press("Enter")
+    expect(third).to_have_attribute("aria-pressed", "true")
+    expect(third).to_have_attribute("aria-description", "Active")
+    expect(third).to_have_css("border-top-width", "2px")
+    expect(thumbnails.first).to_have_css("border-top-width", "1px")
+    expect(strip.locator(".filmstrip-marker")).to_have_count(0)
+
+    banner.get_by_role("button", name="Close active image", exact=True).click()
+    expect(thumbnails).to_have_count(2)
+    expect(ab.get_by_role("button", name="Field A", exact=True)).to_have_attribute("aria-pressed", "true")
+    ab.get_by_role("button", name="Field B", exact=True).press("Enter")
+    expect(strip.get_by_role("button", name=b_label, exact=True)).to_have_attribute("aria-pressed", "true")
+
+    banner.get_by_role("button", name="Field comparison", exact=True).click()
+    expect(ab).to_have_count(0)
+    active = strip.get_by_role("button", name=b_label, exact=True)
+    compared = strip.get_by_role("button", name=a_label, exact=True)
+    expect(active).to_have_attribute("aria-description", "Active · Field B")
+    expect(compared).to_have_attribute("aria-description", "Compared · Field A")
+    expect(compared).to_have_attribute("aria-pressed", "false")
+    expect(active).to_have_css("border-top-style", "solid")
+    expect(compared).to_have_css("border-top-style", "dashed")
+    expect(active.locator(".filmstrip-marker")).to_have_text("B")
+    expect(compared.locator(".filmstrip-marker")).to_have_text("A")
+    expect(strip.locator(".filmstrip-marker[aria-hidden=true]")).to_have_count(2)
+
+
+def filmstrip_transition_focus(page, source):
+    for collapsed, move_focus in ((False, False), (True, False), (False, True)):
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/?transition={collapsed}-{move_focus}#token={TOKEN}")
+        page.get_by_role("button", name="EN", exact=True).click()
+        page.evaluate("""() => {
+            const request = window.fetch;
+            window.fetch = async (url, options) => {
+                const response = await request(url, options);
+                if (options?.body?.name === 'delayed.png') {
+                    await new Promise(resolve => { window.finishPreview = resolve; });
+                }
+                return response;
+            };
+        }""")
+        banner = page.get_by_role("banner")
+        add = banner.get_by_role("button", name="Add images", exact=True)
+        toggle = banner.get_by_role("button", name="Filmstrip", exact=True)
+        close = banner.get_by_role("button", name="Close active image", exact=True)
+        inspector = banner.get_by_role("button", name="Inspector", exact=True)
+        ab = banner.get_by_role("group", name="Field", exact=True)
+        strip = page.get_by_role("region", name="Filmstrip", exact=True)
+
+        def add_images(*names):
+            with page.expect_file_chooser() as chooser:
+                add.press("Enter")
+            chooser.value.set_files([{"name": name, "mimeType": "image/png", "buffer": source} for name in names])
+
+        add_images("first.png", "second.png")
+        expect(ab.get_by_role("button")).to_have_count(2)
+        if collapsed:
+            toggle.press("Enter")
+        add_images("delayed.png")
+        page.wait_for_function("Boolean(window.finishPreview)")
+        page.keyboard.press("Shift+Tab")
+        expect(ab.get_by_role("button", name="Field B", exact=True)).to_be_focused()
+        if move_focus:
+            for _ in range(4):
+                page.keyboard.press("Tab")
+            expect(inspector).to_be_focused()
+
+        page.evaluate("window.finishPreview()")
+        expect(ab).to_have_count(0)
+        expect(toggle).to_have_attribute("aria-expanded", str(not collapsed).lower())
+        if move_focus:
+            expect(inspector).to_be_focused()
+            page.keyboard.press("Shift+Tab")
+        else:
+            expect(toggle).to_be_focused()
+            page.keyboard.press("Tab")
+        expect(close).to_be_focused()
+        if not collapsed:
+            expect(strip.get_by_role("button", name="delayed.png", exact=True)).to_be_visible()
+
+        page.keyboard.press("Enter")
+        expect(ab.get_by_role("button")).to_have_count(2)
+        expect(close).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(ab).to_have_count(0)
+        expect(toggle).to_be_disabled()
+        expect(close).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(close).to_be_disabled()
+        expect(add).to_be_focused()
+
+
+def desktop_filmstrip(page, source):
+    for width, height in ((1280, 800), (1440, 900)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(f"{ORIGIN}/?desktop={width}#token={TOKEN}")
+        page.get_by_role("button", name="EN", exact=True).click()
+        add = page.get_by_role("button", name="Add images", exact=True)
+        toggle = page.get_by_role("button", name="Filmstrip", exact=True)
+        strip = page.get_by_role("region", name="Filmstrip", exact=True)
+        a = page.get_by_role("region", name="Field A", exact=True)
+        viewport = a.locator(".viewport")
+
+        def add_images(names):
+            with page.expect_file_chooser() as chooser:
+                add.click()
+            chooser.value.set_files([{"name": name, "mimeType": "image/png", "buffer": source} for name in names])
+
+        add_images(["initial.png"])
+        image = a.get_by_role("img")
+        expect(image).to_have_js_property("naturalWidth", 160)
+        url = image.get_attribute("src")
+        viewport.press("+")
+        viewport.press("ArrowRight")
+        before = source_view(a)
+        assert before[0] > 1 and before[1] != 0
+        full_height = viewport.bounding_box()["height"]
+
+        add_images([f"sample-{index}.png" for index in range(16)])
+        first = strip.get_by_role("button", name="initial.png", exact=True)
+        last = strip.get_by_role("button", name="sample-15.png", exact=True)
+        expect(strip.get_by_role("button")).to_have_count(17)
+        expect(strip).to_be_in_viewport(ratio=1)
+        expect(first.locator(".filename")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("window.scrollY") == 0
+        expect(image).to_have_attribute("src", url)
+        assert source_view(a) == before
+        reduced_height = viewport.bounding_box()["height"]
+        assert reduced_height < full_height
+
+        toggle.click()
+        expect(strip).to_have_count(0)
+        assert viewport.bounding_box()["height"] == full_height
+        assert source_view(a) == before
+        toggle.click()
+        expect(first.locator(".filename")).to_be_in_viewport(ratio=1)
+        assert viewport.bounding_box()["height"] == reduced_height
+        assert source_view(a) == before
+
+        first.press("End")
+        expect(last).to_be_focused()
+        expect(last.locator(".filename")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("window.scrollY") == 0
+        last.press("Enter")
+        page.get_by_role("button", name="Field comparison", exact=True).click()
+        page.get_by_role("button", name="Field B", exact=True).click()
+        expect(strip.get_by_role("button", name="sample-0.png").locator(".filename")).to_be_in_viewport(ratio=1)
+        page.get_by_role("button", name="Field A", exact=True).click()
+        expect(last).to_have_attribute("aria-pressed", "true")
+        expect(last).to_be_in_viewport(ratio=1)
+        expect(last.locator(".filename")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("window.scrollX === 0 && window.scrollY === 0")
+
+
+def filmstrip(page, source_a, source_b, same_size):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(f"{ORIGIN}/?filmstrip#token={TOKEN}")
+    page.get_by_role("button", name="EN", exact=True).click()
+    # Pause an authenticated response or an already-created blob during decode.
+    page.evaluate("""() => {
+        window.previewGates = {};
+        window.revoked = [];
+        const revoke = URL.revokeObjectURL;
+        URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
+        const fetchOriginal = window.fetch;
+        window.fetch = async (url, options) => {
+            const response = await fetchOriginal(url, options);
+            const filename = options?.body?.name;
+            if (filename?.startsWith('paused-')) {
+                await new Promise(resolve => { previewGates[filename] = resolve; });
+            }
+            return response;
+        };
+        const decode = HTMLImageElement.prototype.decode;
+        window.pauseDecode = false;
+        HTMLImageElement.prototype.decode = async function () {
+            await decode.call(this);
+            if (window.pauseDecode) {
+                window.pauseDecode = false;
+                await new Promise(resolve => { window.pausedDecode = {url: this.src, resolve}; });
+            }
+        };
+    }""")
+    add = page.get_by_role("button", name="Add images", exact=True)
+    toggle = page.get_by_role("button", name="Filmstrip", exact=True)
+    strip = page.get_by_role("region", name="Filmstrip", exact=True)
+    thumbs = strip.get_by_role("button")
+    a = page.get_by_role("region", name="Field A", exact=True)
+    b = page.get_by_role("region", name="Field B", exact=True)
+    calibration = page.get_by_role("textbox", name="Calibration (nm/px)")
+    duplicate = "same-name-" + "long" * 40 + ".png"
+
+    def payload(name, data):
+        return {"name": name, "mimeType": "image/png", "buffer": data}
+
+    def choose(files, button=add):
+        with page.expect_file_chooser() as chooser:
+            button.click()
+        assert chooser.value.is_multiple() == (button == add)
+        chooser.value.set_files(files)
+
+    expect(strip).to_have_count(0)
+    choose([payload(duplicate, source_a)])
+    expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 160)
+    expect(strip).to_have_count(0)
+    calibration.fill("2.5")
+    page.get_by_role("button", name="Zoom in", exact=True).click()
+    page.get_by_role("button", name="New polygon", exact=True).click()
+    viewport = a.locator(".viewport")
+    for key in ("Space", "Shift+ArrowRight", "Space"):
+        viewport.press(key)
+    draft_points = a.locator(".polygon-draft polyline").get_attribute("points")
+    choose([payload("broken.png", b"invalid"), payload(duplicate, source_b), payload("third.png", same_size)])
+    expect(thumbs).to_have_count(3)
+    expect(page.get_by_role("alert")).to_contain_text("broken.png")
+    expect(strip.get_by_role("heading")).to_have_count(0)
+    expect(thumbs.nth(0).locator("img")).to_have_js_property("naturalWidth", 160)
+    assert thumbs.nth(0).locator(".filename").evaluate("node => node.scrollWidth > node.clientWidth")
+    assert thumbs.nth(0).get_attribute("aria-label") != thumbs.nth(1).get_attribute("aria-label")
+    expect(thumbs.nth(0)).to_have_attribute("aria-pressed", "true")
+    thumbs.nth(0).press("ArrowRight")
+    expect(thumbs.nth(1)).to_be_focused()
+    thumbs.nth(1).press("Enter")
+    expect(thumbs.nth(1)).to_have_attribute("aria-pressed", "true")
+    expect(calibration).to_have_value("")
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+
+    page.get_by_role("button", name="Field comparison", exact=True).click()
+    thumbs.nth(2).click()
+    expect(b.get_by_role("img")).to_have_attribute("alt", "third.png")
+    expect(a.get_by_role("img")).to_have_attribute("alt", duplicate)
+    a.get_by_role("button", name="Field A", exact=True).click()
+    thumbs.nth(1).click()
+    expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 96)
+    expect(b.get_by_role("img")).to_have_attribute("alt", "third.png")
+    expect(thumbs.nth(2)).to_have_attribute("aria-pressed", "false")
+    expect(thumbs.nth(2)).to_have_attribute("aria-description", "Compared · Field B")
+    expect(thumbs.nth(2).locator(".filmstrip-marker")).to_have_text("B")
+    expect(thumbs.nth(1).locator(".filmstrip-marker")).to_have_text("A")
+    assert page.evaluate("""() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))""")
+
+    toggle.click()
+    expect(strip).to_have_count(0)
+    page.locator("main").dispatch_event("drop", {"dataTransfer": page.evaluate_handle(
+        """bytes => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([new Uint8Array(bytes)], 'dropped.png', {type: 'image/png'}));
+            return transfer;
+        }""", list(same_size))})
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(strip).to_have_count(0)
+    toggle.click()
+    expect(thumbs).to_have_count(4)
+    page.get_by_role("button", name="Focus mode", exact=True).click()
+    expect(strip).to_have_count(0)
+    expect(add).to_be_visible()
+    toggle.click()
+    expect(thumbs).to_have_count(4)
+    strip.scroll_into_view_if_needed()
+    toggle.evaluate("node => node.focus({preventScroll: true})")
+    page.keyboard.press("Shift+Tab")
+    expect(add).to_be_focused()
+    expect(add).to_be_in_viewport(ratio=1)
+    page.get_by_role("button", name="Switch to light theme", exact=True).click()
+    assert page.evaluate("document.documentElement.scrollWidth") == 390
+    page.get_by_role("button", name="JA", exact=True).click()
+    expect(page.get_by_role("region", name="フィルムストリップ")).to_be_visible()
+    expect(page.get_by_role("button", name="画像を追加")).to_be_visible()
+    page.get_by_role("button", name="EN", exact=True).click()
+    thumbs.nth(0).click()
+    expect(calibration).to_have_value("2.5")
+    expect(a.locator(".zoom-value")).to_have_text("125%")
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    expect(a.locator(".polygon-draft polyline")).to_have_attribute("points", draft_points)
+    strip_y = strip.evaluate("node => node.offsetTop")
+    for key in ("Shift+ArrowDown", "Space", "Enter"):
+        viewport.press(key)
+    expect(a.locator(".polygon-line")).to_have_count(1)
+    assert strip.evaluate("node => node.offsetTop") == strip_y
+    thumbs.nth(2).click()
+    thumbs.nth(0).click()
+    viewport.press("Control+z")
+    expect(a.locator(".polygon-line")).to_have_count(0)
+    viewport.press("Control+Shift+z")
+    expect(a.locator(".polygon-line")).to_have_count(1)
+    close = page.get_by_role("button", name="Close active image", exact=True)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    close.click()
+    expect(thumbs).to_have_count(4)
+    page.once("dialog", lambda dialog: dialog.accept())
+    close.click()
+    expect(thumbs).to_have_count(3)
+    expect(close).to_be_focused()
+    assert not page.evaluate("""() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))""")
+
+    replace = a.get_by_role("button", name="Open another image", exact=True)
+    previous = a.get_by_role("img").get_attribute("src")
+    choose([payload("paused-replace.png", source_a)], replace)
+    page.wait_for_function("Boolean(previewGates['paused-replace.png'])")
+    thumbs.nth(0).press("End")
+    expect(thumbs.last).to_be_focused()
+    thumbs.last.press("Space")
+    expect(a.get_by_role("img")).to_have_attribute("alt", "dropped.png")
+    choose([payload("fourth.png", same_size)])
+    expect(thumbs).to_have_count(4)
+    page.evaluate("previewGates['paused-replace.png']()")
+    expect(strip.get_by_role("button", name="paused-replace.png")).to_be_visible()
+    expect(a.get_by_role("img")).to_have_attribute("alt", "dropped.png")
+    assert page.evaluate("url => revoked.includes(url)", previous)
+
+    current = a.get_by_role("img").get_attribute("src")
+    survivor = b.get_by_role("img").get_attribute("src")
+    page.evaluate("window.pauseDecode = true")
+    choose([payload("abandoned.png", source_b)], replace)
+    page.wait_for_function("Boolean(window.pausedDecode)")
+    close.click()
+    expect(thumbs).to_have_count(3)
+    page.evaluate("pausedDecode.resolve()")
+    page.wait_for_function("revoked.includes(pausedDecode.url)")
+    assert page.evaluate("url => revoked.includes(url)", current)
+    assert not page.evaluate("url => revoked.includes(url)", survivor)
+    expect(b.get_by_role("img")).to_have_attribute("src", survivor)
+    expect(strip.get_by_role("button", name="abandoned.png")).to_have_count(0)
+    choose([payload("bad-only.png", b"invalid")])
+    expect(page.get_by_role("alert")).to_contain_text("bad-only.png")
+    expect(thumbs).to_have_count(3)
+    page.get_by_role("button", name="Dismiss image loading errors").click()
+    expect(add).to_be_focused()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    close.click()
+    expect(thumbs).to_have_count(2)
+    close.click()
+    expect(strip).to_have_count(0)
+    b.get_by_role("button", name="Field B", exact=True).click()
+    close.click()
+    expect(add).to_be_focused()
+
+    choose([payload("paused-empty-a.png", source_a)], a.get_by_role("button", name="Open image", exact=True))
+    page.wait_for_function("Boolean(previewGates['paused-empty-a.png'])")
+    choose([payload("paused-empty-b.png", source_b)], b.get_by_role("button", name="Open image", exact=True))
+    page.wait_for_function("Boolean(previewGates['paused-empty-b.png'])")
+    choose([payload("added-during-open.png", same_size)])
+    expect(b.get_by_role("img")).to_have_attribute("alt", "added-during-open.png")
+    close.click()
+    expect(strip).to_have_count(0)
+    page.evaluate("previewGates['paused-empty-b.png']()")
+    expect(b.get_by_role("img")).to_have_attribute("alt", "paused-empty-b.png")
+    expect(strip).to_have_count(0)
+    page.evaluate("previewGates['paused-empty-a.png']()")
+    expect(a.get_by_role("img")).to_have_attribute("alt", "paused-empty-a.png")
+    expect(thumbs).to_have_count(2)
+
+    b.get_by_role("button", name="Field B", exact=True).click()
+    close.click()
+    a.get_by_role("button", name="Field A", exact=True).click()
+    close.click()
+    choose([payload("paused-picker-a.png", source_a)], a.get_by_role("button", name="Open image", exact=True))
+    page.wait_for_function("Boolean(previewGates['paused-picker-a.png'])")
+    choose([payload("paused-picker-add.png", same_size)])
+    page.wait_for_function("Boolean(previewGates['paused-picker-add.png'])")
+    b.get_by_role("button", name="Field B", exact=True).click()
+    with page.expect_file_chooser() as chooser:
+        b.get_by_role("button", name="Open image", exact=True).click()
+    page.evaluate("previewGates['paused-picker-add.png']()")
+    expect(page.locator(".filmstrip-feedback")).to_have_count(0)
+    chooser.value.set_files(payload("picked-for-b.png", source_b))
+    expect(b.get_by_role("img")).to_have_attribute("alt", "picked-for-b.png")
+    expect(a.get_by_role("img")).to_have_attribute("alt", "paused-picker-add.png")
+    page.evaluate("previewGates['paused-picker-a.png']()")
+    expect(thumbs).to_have_count(3)
+
+    # Explicitly assigning a thumbnail to an empty pane also preserves its open picker.
+    close.click()
+    close.click()
+    expect(b.get_by_role("img")).to_have_count(0)
+    with page.expect_file_chooser() as chooser:
+        b.get_by_role("button", name="Open image", exact=True).click()
+    choose([payload("assigned-while-picking.png", same_size)])
+    strip.get_by_role("button", name="assigned-while-picking.png", exact=True).click()
+    chooser.value.set_files(payload("picked-after-assignment.png", source_b))
+    expect(strip.get_by_role("button", name="picked-after-assignment.png", exact=True)).to_be_visible()
+    expect(b.get_by_role("img")).to_have_attribute("alt", "assigned-while-picking.png")
+
+    close.click()
+    close.click()
+    with page.expect_file_chooser() as chooser:
+        b.get_by_role("button", name="Open image", exact=True).click()
+    chooser.value.element.dispatch_event("cancel")
+    choose([payload("added-after-cancel.png", same_size)])
+    expect(b.get_by_role("img")).to_have_attribute("alt", "added-after-cancel.png")
+
+
+def sticky_toolbar(page, source):
+    for width in (390, 550):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.goto(f"{ORIGIN}/?toolbar={width}#token={TOKEN}")
+        page.get_by_role("button", name="EN", exact=True).click()
+        page.get_by_role("button", name="Field comparison", exact=True).click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Add images", exact=True).click()
+        chooser.value.set_files([
+            {"name": f"{name}.png", "mimeType": "image/png", "buffer": source} for name in ("first", "second")
+        ])
+        strip = page.get_by_role("region", name="Filmstrip", exact=True)
+        expect(strip.get_by_role("button")).to_have_count(2)
+        strip.evaluate("node => window.scrollTo(0, node.offsetTop - 520)")
+        assert page.evaluate("window.scrollY") > 78
+        for field in ("Field A", "Field B"):
+            pane = page.get_by_role("region", name=field, exact=True)
+            pane.get_by_role("button", name=field, exact=True).evaluate("node => node.click()")
+            button = page.get_by_role("button", name="New polygon", exact=True)
+            box = button.bounding_box()
+            point = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+            assert button.evaluate(
+                "(node, {x, y}) => node.contains(document.elementFromPoint(x, y))", point
+            ), (width, field, box)
+            page.mouse.click(point["x"], point["y"])
+            expect(pane.locator(".viewport")).to_have_attribute("data-drawing", "true")
+            page.get_by_role("button", name="Cancel", exact=True).click()
+
+
+def compare_keyboard_focus(page, source):
+    def visible_focus(target, label):
+        expect(target).to_be_focused()
+        expect(target).to_be_in_viewport()
+        assert target.evaluate("""node => {
+            const {x, y, width, height} = node.getBoundingClientRect();
+            const left = Math.max(x, 0);
+            const right = Math.min(x + width, window.innerWidth);
+            const top = Math.max(y, 0);
+            const bottom = Math.min(y + height, window.innerHeight);
+            return node.matches(':focus-visible')
+                && node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+        }"""), label
+
+    for width in (390, 520, 521, 940, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.goto(f"{ORIGIN}/?keyboard={width}#token={TOKEN}")
+        page.get_by_role("button", name="EN", exact=True).click()
+        page.get_by_role("button", name="Field comparison", exact=True).click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Add images", exact=True).click()
+        chooser.value.set_files([
+            {"name": f"{name}.png", "mimeType": "image/png", "buffer": source} for name in ("first", "second")
+        ])
+        strip = page.get_by_role("region", name="Filmstrip", exact=True)
+        expect(strip.get_by_role("button")).to_have_count(2)
+        targets = []
+        for field in ("Field A", "Field B"):
+            pane = page.get_by_role("region", name=field, exact=True)
+            targets.extend((name, pane.get_by_role("button", name=name, exact=True)) for name in (
+                field, "Open another image", "Save edits", "Load edits",
+            ))
+            targets.append((f"{field} canvas", pane.locator(".viewport")))
+            targets.extend((name, pane.get_by_role("button", name=name, exact=True)) for name in (
+                "Zoom out", "Zoom in", "Fit",
+            ))
+        targets.extend((name, strip.get_by_role("button", name=name, exact=True)) for name in ("first.png", "second.png"))
+        if width > 940:
+            targets.append(("Inspector width", page.get_by_role("separator", name="Inspector width")))
+        targets.append(("Calibration", page.get_by_role("textbox", name="Calibration (nm/px)")))
+        page.get_by_role("button", name="Mask suggestions", exact=True).focus()
+        if width <= 940:
+            page.evaluate("window.scrollTo(0, 60)")
+            assert page.evaluate("window.scrollY") > 0
+        for name, target in targets:
+            page.keyboard.press("Tab")
+            visible_focus(target, (width, name))
+        for name, target in reversed(targets[:-1]):
+            page.keyboard.press("Shift+Tab")
+            visible_focus(target, (width, name, "reverse"))
+
+        if width == 390:
+            canvas = page.get_by_role("region", name="Field A", exact=True).locator(".viewport")
+            for _ in range(4):
+                page.get_by_role("button", name="New polygon", exact=True).click()
+                for key in ("Space", "Shift+ArrowRight", "Space", "Shift+ArrowDown", "Space", "Enter"):
+                    canvas.press(key)
+            inspector = page.get_by_role("complementary", name="Inspector", exact=True)
+            expect(inspector.locator(".polygon-row")).to_have_count(4)
+            calibration = inspector.get_by_role("textbox", name="Calibration (nm/px)")
+            inspector.get_by_role("button", name="Download CSV", exact=True).focus()
+            calibration.evaluate("""node => {
+                const port = node.closest('.inspector-content');
+                port.scrollTop += node.getBoundingClientRect().top - port.getBoundingClientRect().top - 4;
+            }""")
+            page.keyboard.press("Shift+Tab")
+            visible_focus(calibration, (width, "scrolled inspector calibration"))
 
 
 if __name__ == "__main__":

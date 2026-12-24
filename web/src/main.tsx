@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
+import { Filmstrip } from './Filmstrip';
 import { IconButton } from './IconButton';
 import { isSpace, type HeldSpace, type WheelMode } from './navigation';
-import { Pane, type FileFeedback } from './Pane';
+import { Pane, previewErrorText, type FileFeedback } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
 import { downloadSession, encodeSession, loadSession, sessionVersion, SessionError } from './session';
@@ -33,7 +34,8 @@ type FieldState = FileFeedback & {
   replacementRevision: number;
   sessionBusy?: boolean;
 };
-type SessionRequest = { id: Field; image: Preview; editor: EditorState };
+type ImageId = number;
+type SessionRequest = { id: ImageId; field: Field; image: Preview; editor: EditorState };
 
 function emptyField(image?: Preview, notice?: Notice): FieldState {
   const editor = newEditor();
@@ -62,23 +64,47 @@ function App() {
   const [active, setActive] = useState<Field>('A');
   const activeField = useRef<Field>('A');
   const fieldSwitches = useRef(0);
-  const [state, setState] = useState(() => ({ A: emptyField(), B: emptyField() }));
-  // Async completions and event handlers share the latest snapshots, including
-  // edits queued before React has rendered them.
+  const [state, setState] = useState<Record<ImageId, FieldState>>(() => ({ 1: emptyField(), 2: emptyField() }));
+  // Update the snapshots before React renders so async work sees queued edits.
   const latest = useRef(state);
-  const [slots] = useState(() => ({ A: new PreviewSlot(), B: new PreviewSlot() }));
+  const [panes, setPanes] = useState<Record<Field, ImageId>>({ A: 1, B: 2 });
+  const assignments = useRef(panes);
+  const nextId = useRef(3);
+  const slots = useRef(new Map<ImageId, PreviewSlot>());
   const input = useRef<HTMLInputElement>(null);
-  const target = useRef<{ id: Field; editor: EditorState; image?: Preview } | null>(null);
+  const addInput = useRef<HTMLInputElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const stripButton = useRef<HTMLButtonElement>(null);
+  const restoreFieldFocus = useRef(false);
+  const fieldSwitchRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) return () => { restoreFieldFocus.current = node.contains(document.activeElement); };
+  }, []);
+  const target = useRef<{ id: ImageId; field: Field; editor: EditorState; image?: Preview } | null>(null);
   const sessionInput = useRef<HTMLInputElement>(null);
-  const sessions = useRef<Partial<Record<Field, SessionRequest>>>({});
+  const sessions = useRef<Partial<Record<ImageId, SessionRequest>>>({});
   const sessionChoice = useRef<SessionRequest | null>(null);
+  const queue = useRef(Promise.resolve());
+  const alive = useRef(true);
+  const [adding, setAdding] = useState(0);
+  const [addErrors, setAddErrors] = useState<{ name: string; error: unknown }[]>([]);
+  const [stripOpen, setStripOpen] = useState(true);
   const t = copy[lang];
   const helpDialog = useRef<HTMLDialogElement>(null);
-  const bothLoaded = !!(state.A.image && state.B.image);
-  const selected = layout === 'focus' && !state[active].image
-    ? fields.find(id => state[id].image) ?? active : active;
+  const bothLoaded = fields.every(field => !!state[panes[field]].image);
+  const selected = layout === 'focus' && !state[panes[active]].image
+    ? fields.find(field => state[panes[field]].image) ?? active : active;
+  const selectedId = panes[selected];
+  const loaded = Object.keys(state).map(Number).filter(id => !!state[id].image);
+  const showStrip = loaded.length >= 2 && stripOpen && !focused;
+  const showFieldSwitch = layout === 'focus' && loaded.length === 2 && bothLoaded;
   useLayoutEffect(() => { activate(selected); }, [selected]);
-  const hasEdits = fields.some(id => dirty(state[id]));
+  useLayoutEffect(() => {
+    const lostFocus = restoreFieldFocus.current;
+    restoreFieldFocus.current = false;
+    if (showFieldSwitch || !lostFocus || document.activeElement !== document.body) return;
+    const button = stripButton.current;
+    (button && !button.disabled ? button : addButton.current)?.focus({ preventScroll: true });
+  }, [showFieldSwitch]);
 
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
   useEffect(() => {
@@ -104,42 +130,162 @@ function App() {
   }, []);
   useEffect(() => () => {
     sessions.current = {};
-    for (const field of fields) slots[field].dispose();
-  }, [slots]);
+    alive.current = false;
+    for (const slot of slots.current.values()) slot.dispose();
+    slots.current.clear();
+  }, []);
   useEffect(() => {
-    if (!hasEdits) return;
     function warn(event: BeforeUnloadEvent) {
-      if (!fields.some(id => dirty(latest.current[id]))) return;
+      if (!Object.values(latest.current).some(dirty)) return;
       event.preventDefault();
       event.returnValue = true;
     }
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [hasEdits]);
+  }, []);
 
   useEffect(() => {
     const original = input.current!;
     const sidecar = sessionInput.current!;
-    function cancelOriginal() { target.current = null; }
     function cancelSidecar() {
       const request = sessionChoice.current;
       sessionChoice.current = null;
       if (request) finishSession(request);
     }
-    original.addEventListener('cancel', cancelOriginal);
+    original.addEventListener('cancel', cancelPicker);
     sidecar.addEventListener('cancel', cancelSidecar);
     return () => {
-      original.removeEventListener('cancel', cancelOriginal);
+      original.removeEventListener('cancel', cancelPicker);
       sidecar.removeEventListener('cancel', cancelSidecar);
     };
   }, []);
 
-  function setField(id: Field, change: (previous: FieldState) => FieldState) {
-    const previous = latest.current;
-    const next = change(previous[id]);
-    if (next === previous[id]) return;
-    latest.current = { ...previous, [id]: next };
-    setState(latest.current);
+  function publish(next: Record<ImageId, FieldState>) {
+    latest.current = next;
+    setState(next);
+  }
+
+  function setField(id: ImageId, change: (previous: FieldState) => FieldState) {
+    const previous = latest.current[id];
+    if (!previous) return;
+    const next = change(previous);
+    if (next !== previous) publish({ ...latest.current, [id]: next });
+  }
+
+  function slotFor(id: ImageId) {
+    let slot = slots.current.get(id);
+    if (!slot) {
+      slot = new PreviewSlot();
+      slots.current.set(id, slot);
+    }
+    return slot;
+  }
+
+  function removeImage(id: ImageId) {
+    delete sessions.current[id];
+    if (sessionChoice.current?.id === id) sessionChoice.current = null;
+    if (target.current?.id === id) target.current = null;
+    slots.current.get(id)?.dispose();
+    slots.current.delete(id);
+    const next = { ...latest.current };
+    delete next[id];
+    publish(next);
+  }
+
+  function canReleaseSlot(id: ImageId) {
+    const { image, pending } = latest.current[id];
+    return !image && !pending && target.current?.id !== id;
+  }
+
+  function cancelPicker() {
+    const choice = target.current;
+    target.current = null;
+    if (choice && !Object.values(assignments.current).includes(choice.id) && canReleaseSlot(choice.id)) {
+      removeImage(choice.id);
+    }
+  }
+
+  function assign(field: Field, id: ImageId) {
+    const previous = assignments.current;
+    const displaced = previous[field];
+    if (displaced === id) return;
+    const other = field === 'A' ? 'B' : 'A';
+    const swap = previous[other] === id;
+    assignments.current = { ...previous, [field]: id, ...(swap ? { [other]: displaced } : {}) };
+    fieldSwitches.current++;
+    setPanes(assignments.current);
+    if (!swap && canReleaseSlot(displaced)) removeImage(displaced);
+  }
+
+  function hiddenImage() {
+    const { A, B } = assignments.current;
+    return Object.keys(latest.current).map(Number)
+      .find(id => id !== A && id !== B && !!latest.current[id].image);
+  }
+
+  function placeInVacancy(id: ImageId) {
+    const active = activeField.current;
+    const other = active === 'A' ? 'B' : 'A';
+    const vacancy = ([active, other] as const).find(field => canReleaseSlot(assignments.current[field]));
+    if (vacancy) assign(vacancy, id);
+    else if (fields.every(field => !latest.current[assignments.current[field]].image)) {
+      // Keep the first image reachable without displacing an open file picker.
+      assign(assignments.current[active] === target.current?.id ? other : active, id);
+    }
+  }
+
+  function appendFiles(files: File[]) {
+    if (!files.length) return;
+    setAddErrors([]);
+    setAdding(count => count + files.length);
+    for (const file of files) {
+      const id = nextId.current++;
+      // Serialize preview decodes so a large drop doesn't decode every file at once.
+      queue.current = queue.current.then(async () => {
+        if (!alive.current) return;
+        await slotFor(id).load(signal => decodePreview(file, token, signal), result => {
+          if ('image' in result) {
+            publish({ ...latest.current, [id]: emptyField(result.image) });
+            placeInVacancy(id);
+          } else if ('error' in result) {
+            slots.current.delete(id);
+            setAddErrors(errors => [...errors, { name: file.name, error: result.error }]);
+          }
+          setAdding(count => count - 1);
+        });
+      });
+    }
+  }
+
+  function dropFiles(event: DragEvent) {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    appendFiles(Array.from(event.dataTransfer.files));
+  }
+
+  function selectImage(id: ImageId) {
+    const current = activeField.current;
+    const existing = fields.find(field => assignments.current[field] === id);
+    if (layout === 'focus' && existing) activate(existing);
+    else assign(current, id);
+  }
+
+  function closeImage(event: MouseEvent<HTMLButtonElement>) {
+    const field = activeField.current;
+    const id = assignments.current[field];
+    const current = latest.current[id];
+    if (!current.image || (dirty(current) && !confirmDiscard(field, current.image, 'confirmCloseImage'))) return;
+    const fallback = hiddenImage();
+    if (fallback !== undefined) assign(field, fallback);
+    else {
+      const empty = nextId.current++;
+      publish({ ...latest.current, [empty]: emptyField() });
+      assign(field, empty);
+    }
+    removeImage(id);
+    if (fallback !== undefined || (layout === 'focus' && latest.current[assignments.current[field === 'A' ? 'B' : 'A']].image)) {
+      event.currentTarget.focus({ preventScroll: true });
+    } else addButton.current?.focus({ preventScroll: true });
   }
 
   function finishSession(request: SessionRequest, notice?: Notice, editor?: EditorState) {
@@ -159,12 +305,14 @@ function App() {
   }
 
   function choose(id: Field) {
-    const { editor, image } = latest.current[id];
-    target.current = { id, editor, image };
+    cancelPicker();
+    const assigned = assignments.current[id];
+    const { editor, image } = latest.current[assigned];
+    target.current = { id: assigned, field: id, editor, image };
     input.current?.click();
   }
 
-  function confirmDiscard(id: Field, image: Preview, key: 'confirmReplaceImage' | 'confirmLoadSession') {
+  function confirmDiscard(id: Field, image: Preview, key: 'confirmReplaceImage' | 'confirmLoadSession' | 'confirmCloseImage') {
     const locale = language.current;
     const labels = copy[locale];
     const filename = image.file.name;
@@ -175,28 +323,38 @@ function App() {
   function open(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
+    if (!file) {
+      cancelPicker();
+      return;
+    }
     const choice = target.current;
     target.current = null;
-    if (!file || !choice) return;
-    const { id, editor, image } = choice;
+    if (!choice) return;
+    const { id, field, editor, image } = choice;
     const request = sessions.current[id];
     if (request) finishSession(request, { key: 'sessionConflict', error: true });
     setField(id, previous => ({ ...previous, pending: true, error: undefined,
       notice: request ? previous.notice : undefined, replacementRevision: previous.replacementRevision + 1 }));
     let notice: Notice | undefined;
-    void slots[id].load(signal => decodePreview(file, token, signal), result => {
+    void slotFor(id).load(signal => decodePreview(file, token, signal), result => {
+      if (!image && 'error' in result && !Object.values(assignments.current).includes(id)) {
+        setAddErrors(errors => [...errors, { name: file.name, error: result.error }]);
+        removeImage(id);
+        return;
+      }
       setField(id, previous => {
         if ('image' in result) return emptyField(result.image, previous.notice);
         if ('discarded' in result) return { ...previous, pending: false, notice };
         return { ...previous, pending: false, error: result.error };
       });
+      if (!image && 'image' in result && !Object.values(assignments.current).includes(id)) placeInVacancy(id);
     }, () => {
       const current = latest.current[id];
       if (current.image !== image || current.editor !== editor || current.geometryEditing) {
         notice = { key: 'replacementConflict', error: true };
         return false;
       }
-      if (image && dirty(current) && !confirmDiscard(id, image, 'confirmReplaceImage')) {
+      if (image && dirty(current) && !confirmDiscard(field, image, 'confirmReplaceImage')) {
         notice = { key: 'replacementCanceled' };
         return false;
       }
@@ -204,14 +362,14 @@ function App() {
     });
   }
 
-  function startSession(id: Field, key: 'sessionSaving' | 'sessionLoading') {
+  function startSession(field: Field, id: ImageId, key: 'sessionSaving' | 'sessionLoading') {
     const { image, editor, pending, geometryEditing } = latest.current[id];
     if (!image || pending || sessions.current[id]) return;
     if (geometryEditing) {
       setField(id, previous => ({ ...previous, notice: { key: 'sessionEditInProgress', error: true } }));
       return;
     }
-    const request = { id, image, editor };
+    const request = { id, field, image, editor };
     sessions.current[id] = request;
     setField(id, previous => ({ ...previous, sessionBusy: true, error: undefined, notice: { key } }));
     return request;
@@ -231,8 +389,8 @@ function App() {
     }
   }
 
-  async function saveSession(id: Field) {
-    const request = startSession(id, 'sessionSaving');
+  async function saveSession(field: Field, id: ImageId) {
+    const request = startSession(field, id, 'sessionSaving');
     if (!request) return;
     try {
       const json = await encodeSession(request.image, request.editor);
@@ -245,8 +403,8 @@ function App() {
     }
   }
 
-  function chooseSession(id: Field) {
-    const request = startSession(id, 'sessionLoading');
+  function chooseSession(field: Field, id: ImageId) {
+    const request = startSession(field, id, 'sessionLoading');
     if (!request) return;
     sessionChoice.current = request;
     sessionInput.current?.click();
@@ -266,7 +424,7 @@ function App() {
       const editor = await loadSession(file, request.image);
       if (!sessionUnchanged(request)) return;
       const current = latest.current[request.id];
-      if (dirty(current) && !confirmDiscard(request.id, request.image, 'confirmLoadSession')) {
+      if (dirty(current) && !confirmDiscard(request.field, request.image, 'confirmLoadSession')) {
         finishSession(request, { key: 'sessionCanceled' });
         return;
       }
@@ -276,18 +434,24 @@ function App() {
     }
   }
 
-  const field = state[selected];
+  const field = state[selectedId];
   const { image } = field;
   useLayoutEffect(() => {
     if (inspectorContent) inspectorContent.scrollTop = 0;
-  }, [inspectorContent, selected, image, field.sessionRevision]);
+  }, [inspectorContent, selected, selectedId, image, field.sessionRevision]);
   const showInspector = !!image && inspectorOpen && !focused;
   function resizeInspector(width: number) {
     setInspectorWidth(Math.max(minInspector, Math.min(maxInspector, Math.round(width))));
   }
 
   return (
-    <div className="app" data-theme={theme} data-focus={focused}>
+    <div className="app" data-theme={theme} data-focus={focused} data-filmstrip={showStrip}
+      onDragOver={event => {
+        if (Array.from(event.dataTransfer.types).includes('Files')) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+        }
+      }} onDrop={dropFiles}>
       <header className="topbar">
         <div className="brand">MicroSeg Studio</div>
         <div className="work-actions">
@@ -295,13 +459,20 @@ function App() {
             <IconButton icon="single" label={t.focus} aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')} />
             <IconButton icon="split" label={t.compare} aria-pressed={layout === 'compare'} onClick={() => setLayout('compare')} />
           </div>
-          {layout === 'focus' && bothLoaded && <div className="segments" role="group" aria-label={t.field}>
+          {showFieldSwitch && <div ref={fieldSwitchRef} className="segments" role="group" aria-label={t.field}>
             {fields.map(id => <button key={id} aria-label={`${t.field} ${id}`} aria-pressed={active === id} onClick={() => activate(id)}>
               {id}
             </button>)}
           </div>}
         </div>
         <div className="workspace-actions">
+          <IconButton ref={addButton} icon="plus" label={t.addImages} onClick={() => addInput.current?.click()} />
+          <IconButton ref={stripButton} icon="filmstrip" label={t.filmstrip} aria-expanded={showStrip} aria-controls="studio-filmstrip"
+            disabled={loaded.length < 2} onClick={() => {
+              if (focused) { setFocused(false); setStripOpen(true); }
+              else setStripOpen(!stripOpen);
+            }} />
+          <IconButton icon="cancel" label={t.closeImage} disabled={!image} onClick={closeImage} />
           <IconButton icon="inspector" label={t.inspector} aria-pressed={showInspector} aria-controls="studio-inspector" disabled={!image}
             onClick={event => {
               event.currentTarget.focus({ preventScroll: true });
@@ -338,6 +509,7 @@ function App() {
         <section>
           <h3>{t.helpWorkspaceTitle}</h3>
           <p>{t.helpWorkspace}</p>
+          <p>{t.helpFilmstrip}</p>
         </section>
         <section>
           <h3>{t.helpViewTitle}</h3>
@@ -363,31 +535,47 @@ function App() {
       </dialog>
       <main>
         <h1 className="sr-only">{t[layout]}</h1>
+        <input type="file" ref={addInput} multiple hidden onChange={event => {
+          appendFiles(Array.from(event.currentTarget.files ?? []));
+          event.currentTarget.value = '';
+        }} />
         <input type="file" ref={input} onChange={open} hidden />
         <input type="file" ref={sessionInput} accept=".json,application/json"
           onChange={openSession} hidden />
         {!token && <p className="notice" role="status">{t.launcher}</p>}
+        {(adding > 0 || addErrors.length > 0) && <div className="filmstrip-feedback">
+          {adding > 0 && <div role="status">{t.loading}</div>}
+          {addErrors.length > 0 && <div className="filmstrip-errors">
+            <ul role="alert">{addErrors.map(({ name, error }, index) =>
+              <li key={index}><bdi>{name}</bdi> · {previewErrorText(error, t)}</li>)}</ul>
+            <IconButton icon="cancel" label={t.dismissErrors} onClick={() => {
+              setAddErrors([]);
+              addButton.current?.focus({ preventScroll: true });
+            }} />
+          </div>}
+        </div>}
         <div className={`workspace ${layout}`} data-inspector={showInspector}
           style={{ '--inspector-width': `${inspectorWidth}px` } as CSSProperties}>
           <div className="tool-rail" ref={setRail} role="group" aria-label={t.tools} hidden={focused} />
           <div className="panes" role="region" aria-label={t.views}>
             {(layout === 'focus' ? [selected] : fields).map(id => {
-              const pane = state[id];
+              const imageId = panes[id];
+              const pane = state[imageId];
               const switched = fieldSwitches.current;
               const suggestionDisabled = id !== selected || !!pane.pending || !!pane.sessionBusy;
               function currentSuggestion() {
-                const current = latest.current[id];
-                return showInspector && activeField.current === id && switched === fieldSwitches.current
+                const current = latest.current[imageId];
+                return !!current && showInspector && activeField.current === id && switched === fieldSwitches.current
                   && current.image === pane.image && current.sessionRevision === pane.sessionRevision
                   && current.replacementRevision === pane.replacementRevision && !current.pending && !current.sessionBusy;
               }
               function changePane(change: (previous: FieldState) => FieldState) {
-                setField(id, previous => previous.image === pane.image && previous.sessionRevision === pane.sessionRevision
+                setField(imageId, previous => previous.image === pane.image && previous.sessionRevision === pane.sessionRevision
                   ? change(previous) : previous);
               }
               return <div className="pane-stack" key={id}>
-                <Pane key={`${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === selected}
-                  compare={layout === 'compare'} duplicateName={bothLoaded && state.A.image?.file.name === state.B.image?.file.name}
+                <Pane key={`${imageId}:${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === selected}
+                  compare={layout === 'compare'} duplicateName={bothLoaded && state[panes.A].image?.file.name === state[panes.B].image?.file.name}
                   rail={id === selected ? rail : null}
                   inspector={id === selected ? inspectorContent : null}
                   outlineSelectionEnabled={!focused}
@@ -397,7 +585,7 @@ function App() {
                   suggestionDisabled={suggestionDisabled} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
                   activate={() => activate(id)} open={() => choose(id)}
-                  save={() => void saveSession(id)} load={() => chooseSession(id)}
+                  save={() => void saveSession(id, imageId)} load={() => chooseSession(id, imageId)}
                   fileBusy={!!pane.pending || !!pane.sessionBusy} fileFeedback={pane}
                   changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
                   geometryActivity={editing => changePane(previous => ({
@@ -407,6 +595,8 @@ function App() {
               </div>;
             })}
           </div>
+          <Filmstrip open={showStrip} items={loaded.map(id => ({ id, image: state[id].image! }))} panes={panes} selected={selected}
+            compare={layout === 'compare'} select={selectImage} t={t} />
           <aside id="studio-inspector" className="inspector" aria-labelledby="inspector-title" aria-description={`${t.field} ${selected}`} hidden={!showInspector}>
             <div className="inspector-resize" role="separator" tabIndex={0} aria-orientation="vertical"
               aria-label={t.inspectorWidth} aria-controls="studio-inspector"

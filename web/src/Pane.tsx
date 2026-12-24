@@ -66,7 +66,7 @@ function pointString(points: Point[]) {
   return points.map(({ x, y }) => `${x},${y}`).join(' ');
 }
 
-function previewErrorText(error: unknown, t: Copy) {
+export function previewErrorText(error: unknown, t: Copy) {
   const labels: Record<number, string> = {
     401: t.launcher, 403: t.forbidden, 413: t.tooLarge, 415: t.unsupported, 422: t.invalid,
   };
