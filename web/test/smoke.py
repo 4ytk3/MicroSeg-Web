@@ -104,6 +104,7 @@ def run():
         expect(page.get_by_role("heading", name="Single field")).to_be_visible()
         a = page.get_by_role("region", name="Field A", exact=True)
         b = page.get_by_role("region", name="Field B", exact=True)
+        expect(banner.get_by_role("button", name="Field A", exact=True)).to_have_count(0)
 
         expect(page.get_by_role("button", name="Open image", exact=True)).to_have_count(1)
         expect(page.get_by_role("complementary")).to_have_count(0)
@@ -153,6 +154,13 @@ def run():
                 };
             }""")
 
+        def image_geometry(field):
+            return field.get_by_role("img").evaluate("""img => {
+                const { x, y, width, height } = img.getBoundingClientRect();
+                return { x: +(x + window.scrollX).toFixed(3), y: +(y + window.scrollY).toFixed(3), width, height,
+                    transform: getComputedStyle(img).transform, inline: img.style.transform };
+            }""")
+
         choose(a.get_by_role("button", name="Open image"), "=1+1,synthetic-a.png", source_a)
         expect(a.get_by_role("img")).to_have_js_property("naturalWidth", 160)
         expect(page.get_by_text("16 bit", exact=True)).to_be_visible()
@@ -175,13 +183,48 @@ def run():
         assert panned != initial
 
         page.get_by_role("button", name="Field comparison").click()
-        b.get_by_text("No image loaded").click()
-        expect(page.get_by_role("button", name="Field B")).to_have_attribute("aria-pressed", "true")
+        expect(banner.get_by_role("button", name="Field B", exact=True)).to_have_count(0)
+        expect(a.locator(".pane-badge")).to_have_count(0)
+        expect(b.locator(".pane-badge")).to_have_text("B")
+        b.get_by_role("button", name="Field B", exact=True).press("Space")
+        expect(b).to_have_attribute("data-active", "true")
+        page.get_by_role("button", name="Single field").click()
+        expect(a.get_by_role("img")).to_be_visible()
+        expect(b).to_have_count(0)
+        expect(banner.get_by_role("button", name="Field A", exact=True)).to_have_count(0)
+        page.set_viewport_size({"width": 390, "height": 750})
+        page.get_by_role("button", name="Field comparison").click()
+        b.get_by_role("button", name="Field B", exact=True).press("Enter")
+        expect(a.locator(".viewport")).to_have_css("height", "255px")
+        page.wait_for_function("""() => {
+            const img = document.querySelector('.compare .viewport img');
+            return img?.style.height === '317.5px';
+        }""")
+        before_second = image_geometry(a)
+        b_viewport = b.locator(".viewport")
+        viewport_document_y = "(node) => node.getBoundingClientRect().top + window.scrollY"
+        empty_b_y = b_viewport.evaluate(viewport_document_y)
+        topbar_height = banner.bounding_box()["height"]
         long_name = "synthetic-" * 19 + ".png"
         choose(b.get_by_role("button", name="Open image"), long_name, source_b)
         expect(b.get_by_role("img")).to_have_js_property("naturalHeight", 144)
+        assert image_geometry(a) == before_second, (before_second, image_geometry(a))
+        assert banner.bounding_box()["height"] == topbar_height
+        assert b_viewport.evaluate(viewport_document_y) == empty_b_y
+        expect(b.locator(".pane-badge")).to_have_text("B")
+        expect(b.locator(".filename")).to_have_css("text-align", "start")
         expect(page.get_by_text("8 bit", exact=True)).to_be_visible()
+        narrow_help = banner.get_by_role("button", name="Workspace help")
+        page.evaluate("window.scrollTo(0, 0)")
+        compare_help_box = narrow_help.bounding_box()
         page.get_by_role("button", name="Single field").click()
+        expect(banner.get_by_role("button", name="Field B", exact=True)).to_have_attribute("aria-pressed", "true")
+        single_help_box = narrow_help.bounding_box()
+        brand_box = banner.locator(".brand").bounding_box()
+        assert single_help_box == compare_help_box
+        assert abs(single_help_box["y"] - brand_box["y"]) <= 4
+        assert single_help_box["x"] + single_help_box["width"] >= 378
+        page.set_viewport_size({"width": 1280, "height": 800})
         expect(b.get_by_role("img")).to_be_visible()
         expect(a).to_have_count(0)
         choose(b.get_by_role("button", name="Open another image"), "invalid.tif", b"invalid")
@@ -197,13 +240,6 @@ def run():
         def image_point(field, x, y, width=160, height=120):
             box = field.get_by_role("img").bounding_box()
             return box["x"] + x * box["width"] / width, box["y"] + y * box["height"] / height
-
-        def image_geometry(field):
-            return field.get_by_role("img").evaluate("""img => {
-                const { x, y, width, height } = img.getBoundingClientRect();
-                return { x: x + window.scrollX, y: y + window.scrollY, width, height,
-                    transform: getComputedStyle(img).transform, inline: img.style.transform };
-            }""")
 
         def draw(field, vertices, expected_geometry=None):
             field.get_by_role("button", name="New polygon").click()
@@ -269,15 +305,29 @@ def run():
         expect(a.locator(".polygon-line")).to_have_attribute("points", "4,3 14,3 14,9 4,9")
         viewport.press("ArrowRight")
         panned_geometry = image_geometry(a)
-        help_button = a.get_by_role("button", name="Polygon drawing help")
+        help_button = banner.get_by_role("button", name="Workspace help")
+        dialog = page.get_by_role("dialog", name="Workspace help")
+        expect(a.get_by_role("button", name="Commit polygon")).to_have_count(0)
+        expect(a.get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+        persistent = [a.get_by_role("button", name=name, exact=True)
+                      for name in ("New polygon", "Undo", "Redo", "Show overlay")]
+        persistent_boxes = [button.bounding_box() for button in persistent]
+        start_polygon, undo_box = persistent_boxes[:2]
+        assert undo_box["x"] - (start_polygon["x"] + start_polygon["width"]) <= 8
         help_button.press("Enter")
-        expect(help_button).to_have_attribute("aria-expanded", "true")
-        assert image_geometry(a) == panned_geometry
-        help_button.press("Enter")
+        expect(dialog).to_be_visible()
+        assert a.locator("img").evaluate("(img) => img.style.transform") == panned_geometry["inline"]
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(help_button).to_be_focused()
         draw(a, [(64, 43), (74, 49), (64, 49), (74, 43)], panned_geometry)
+        assert [button.bounding_box() for button in persistent] == persistent_boxes
         help_button.press("Enter")
-        viewport.press("Escape")
-        expect(help_button).to_have_attribute("aria-expanded", "false")
+        expect(dialog).to_be_visible()
+        page.mouse.click(*image_point(a, 64, 43))
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(help_button).to_be_focused()
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
         assert image_geometry(a) == panned_geometry
         a.get_by_role("button", name="Commit polygon").click()
@@ -472,33 +522,22 @@ def run():
         expect(calibration_b).to_have_value("")
         b.get_by_role("button", name="New polygon").click()
         keyboard = b.locator(".viewport")
-        b_help = b.get_by_role("button", name="Polygon drawing help")
         keyboard.press("Space")
         draft_points = b.locator(".polygon-draft polyline")
         first_point = draft_points.get_attribute("points")
-        popover = b.locator(".drawing-popover")
-        help_results = []
+        narrow_geometry = (image_geometry(a), image_geometry(b))
         for _ in range(2):
-            b_help.press("Enter")
-            expect(popover).to_be_visible()
-            box = popover.bounding_box()
-            image_box = b.get_by_role("img").bounding_box()
-            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-            assert image_box["x"] < x < image_box["x"] + image_box["width"]
-            assert image_box["y"] < y < image_box["y"] + image_box["height"]
-            page.mouse.click(x, y)
-            focused_in_pane = b.evaluate("pane => pane.contains(document.activeElement)")
+            help_button.press("Enter")
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_role("heading", level=3)).to_have_count(4)
+            dialog.get_by_role("heading", name="Polygon editing").click()
             page.keyboard.press("Escape")
-            closed = popover.is_hidden()
-            help_results.append((focused_in_pane, closed))
+            expect(dialog).to_be_hidden()
+            expect(help_button).to_be_focused()
             expect(keyboard).to_have_attribute("data-drawing", "true")
             expect(draft_points).to_have_attribute("points", first_point)
-            if not closed:
-                b_help.click()
-        assert (scrollport_results, help_results) == ([True, True], [(True, True), (True, True)]), (
-            f"Warning inside scrollport on each attempt: {scrollport_results}; "
-            f"(focus in pane, help closed) on each Escape: {help_results}"
-        )
+            assert (image_geometry(a), image_geometry(b)) == narrow_geometry
+        assert scrollport_results == [True, True]
         keyboard.press("Shift+ArrowRight")
         keyboard.press("Space")
         for _ in range(6):
@@ -597,7 +636,7 @@ def run():
             replacement.click()
         page.get_by_role("button", name="Field B", exact=True).press("Enter")
         page.get_by_role("button", name="Field A", exact=True).press("Enter")
-        chooser.value.set_files({"name": "replacement.png", "mimeType": "image/png", "buffer": source_a})
+        chooser.value.set_files({"name": "=1+1,synthetic-a.png", "mimeType": "image/png", "buffer": source_a})
         page.wait_for_function("typeof window.releasePreview === 'function'")
         page.get_by_role("button", name="Field B", exact=True).press("Enter")
         page.get_by_role("button", name="Field A", exact=True).press("Enter")
@@ -612,7 +651,7 @@ def run():
         page.once("dialog", accept_replacement)
         page.evaluate("window.releasePreview()")
         expect(page.get_by_role("region", name="視野 B", exact=True).get_by_role("img")).to_have_attribute(
-            "alt", "replacement.png"
+            "alt", "=1+1,synthetic-a.png"
         )
         assert replacement_prompts == [
             f"視野 B（{long_name}）\n\n未保存の編集や作図中のポリゴンを破棄して、別の画像を開きますか？"
@@ -629,6 +668,16 @@ def run():
         page.get_by_role("button", name="Field B", exact=True).click()
         page.get_by_role("button", name="JA", exact=True).click()
         japanese_b = page.get_by_role("region", name="視野 B", exact=True)
+        japanese_help = banner.get_by_role("button", name="操作ヘルプ")
+        japanese_help.press("Enter")
+        japanese_dialog = page.get_by_role("dialog", name="操作ヘルプ")
+        expect(japanese_dialog).to_be_visible()
+        expect(japanese_dialog.get_by_role("heading", level=3)).to_have_text(
+            ["視野とファイル", "移動と拡大・縮小", "ポリゴンの編集", "マスク候補とブラシ"]
+        )
+        page.get_by_role("button", name="閉じる", exact=True).click()
+        expect(japanese_help).to_be_focused()
+        expect(japanese_b.locator(".pane-badge")).to_have_text("B")
         expect(japanese_b).to_have_attribute("data-active", "true")
         replace_ja = japanese_b.get_by_role("button", name="別の画像を開く")
         expect(replace_ja).to_have_attribute("title", "別の画像を開く")
@@ -641,6 +690,7 @@ def run():
         expect(japanese_b.get_by_role("button", name="ポリゴンを追加")).to_be_visible()
         expect(japanese_b.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_disabled()
         japanese_a = page.get_by_role("region", name="視野 A", exact=True)
+        expect(japanese_a.locator(".pane-badge")).to_have_text("A")
         expect(japanese_a.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
         expect(japanese_a.get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
@@ -770,6 +820,7 @@ def run():
         assert downloads == []
 
         hold_digest()
+        page.get_by_role("button", name="Field comparison").click()
         load_json(sidecar)
         wait_for_digest()
         page.get_by_role("button", name="Field B", exact=True).click()
@@ -778,6 +829,7 @@ def run():
         page.get_by_role("button", name="Field A", exact=True).click()
         expect(a.get_by_role("status")).to_have_text("Session load canceled.")
         expect(calibration_a).to_have_value("9")
+        page.get_by_role("button", name="Single field").click()
 
         with page.expect_file_chooser() as canceled_chooser:
             load.click()

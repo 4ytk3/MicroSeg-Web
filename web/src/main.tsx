@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
 import { IconButton } from './IconButton';
@@ -61,6 +61,11 @@ function App() {
   const sessions = useRef<Partial<Record<Field, SessionRequest>>>({});
   const sessionChoice = useRef<SessionRequest | null>(null);
   const t = copy[lang];
+  const helpDialog = useRef<HTMLDialogElement>(null);
+  const bothLoaded = !!(state.A.image && state.B.image);
+  const selected = layout === 'focus' && !state[active].image
+    ? fields.find(id => state[id].image) ?? active : active;
+  useLayoutEffect(() => { activate(selected); }, [selected]);
   const hasEdits = fields.some(id => dirty(state[id]));
 
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
@@ -238,7 +243,7 @@ function App() {
     }
   }
 
-  const field = state[active];
+  const field = state[selected];
   const { image } = field;
   const intl = new Intl.NumberFormat(lang);
 
@@ -252,11 +257,11 @@ function App() {
             <IconButton icon="single" label={t.focus} aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')} />
             <IconButton icon="split" label={t.compare} aria-pressed={layout === 'compare'} onClick={() => setLayout('compare')} />
           </div>
-          <div className="segments" role="group" aria-label={t.field}>
+          {layout === 'focus' && bothLoaded && <div className="segments" role="group" aria-label={t.field}>
             {fields.map(id => <button key={id} aria-label={`${t.field} ${id}`} aria-pressed={active === id} onClick={() => activate(id)}>
               {id}
             </button>)}
-          </div>
+          </div>}
         </div>
         <div className="top-actions">
           <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={theme === 'dark' ? t.light : t.dark}
@@ -266,7 +271,37 @@ function App() {
             <button lang="en" aria-pressed={lang === 'en'} onClick={() => { language.current = 'en'; setLang('en'); }}>EN</button>
           </div>
         </div>
+        <div className="top-help">
+          <IconButton icon="help" label={t.help} aria-haspopup="dialog" aria-controls="workspace-help"
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              helpDialog.current?.showModal();
+            }} />
+        </div>
       </header>
+      <dialog ref={helpDialog} id="workspace-help" className="workspace-help" aria-labelledby="help-title">
+        <div className="help-head">
+          <h2 id="help-title">{t.help}</h2>
+          <button type="button" autoFocus onClick={() => helpDialog.current?.close()}>{t.closeHelp}</button>
+        </div>
+        <section>
+          <h3>{t.helpWorkspaceTitle}</h3>
+          <p>{t.helpWorkspace}</p>
+        </section>
+        <section>
+          <h3>{t.helpViewTitle}</h3>
+          <p>{t.gestures} · {t.keyboard}</p>
+        </section>
+        <section>
+          <h3>{t.helpDrawingTitle}</h3>
+          <p>{t.helpDrawing}</p>
+          <p>{t.helpHistory}</p>
+        </section>
+        <section>
+          <h3>{t.helpMasksTitle}</h3>
+          <p>{t.helpMasks}</p>
+        </section>
+      </dialog>
       <main>
         <h1 className="sr-only">{t[layout]}</h1>
         <input type="file" ref={input} onChange={open} hidden />
@@ -275,7 +310,7 @@ function App() {
         {!token && <p className="notice">{t.launcher}</p>}
         <div className={`workspace ${layout}`}>
           <div className="panes" role="region" aria-label={t.views}>
-            {(layout === 'focus' ? [active] : fields).map(id => {
+            {(layout === 'focus' ? [selected] : fields).map(id => {
               const pane = state[id];
               const switched = fieldSwitches.current;
               function currentSuggestion() {
@@ -289,9 +324,10 @@ function App() {
                   ? change(previous) : previous);
               }
               return <div className="pane-stack" key={id}>
-                <Pane key={`${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === active}
+                <Pane key={`${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === selected}
+                  compare={layout === 'compare'} duplicateName={bothLoaded && state.A.image?.file.name === state.B.image?.file.name}
                   image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}`}
-                  suggestionDisabled={id !== active || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
+                  suggestionDisabled={id !== selected || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} t={t} lang={lang}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id)} load={() => chooseSession(id)}
@@ -314,7 +350,7 @@ function App() {
             </dl>
           </aside>}
         </div>
-        <footer><span>{image ? t.displayOnly : t.limits}</span>{image && <span>{t.gestures}</span>}</footer>
+        <footer><span>{image ? t.displayOnly : t.limits}</span></footer>
       </main>
     </div>
   );
