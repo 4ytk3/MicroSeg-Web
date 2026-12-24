@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from '
 import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
 import { IconButton } from './IconButton';
+import { isSpace, type HeldSpace, type WheelMode } from './navigation';
 import { Pane, type FileFeedback } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
@@ -46,6 +47,8 @@ function App() {
   const [layout, setLayout] = useState<'focus' | 'compare'>('focus');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [lang, setLang] = useState<'ja' | 'en'>('ja');
+  const [wheelMode, setWheelMode] = useState<WheelMode>('auto');
+  const heldSpace = useRef<HeldSpace | null>(null);
   const language = useRef(lang);
   const [active, setActive] = useState<Field>('A');
   const activeField = useRef<Field>('A');
@@ -69,6 +72,27 @@ function App() {
   const hasEdits = fields.some(id => dirty(state[id]));
 
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      if (!isSpace(event) || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      heldSpace.current = { used: false };
+    }
+    function clearSpace() { heldSpace.current = null; }
+    function keyup(event: KeyboardEvent) {
+      if (!isSpace(event)) return;
+      // Consume the release only after navigation, including on native controls.
+      if (heldSpace.current?.used) event.preventDefault();
+      clearSpace();
+    }
+    window.addEventListener('keydown', keydown, true);
+    window.addEventListener('keyup', keyup, true);
+    window.addEventListener('blur', clearSpace);
+    return () => {
+      window.removeEventListener('keydown', keydown, true);
+      window.removeEventListener('keyup', keyup, true);
+      window.removeEventListener('blur', clearSpace);
+    };
+  }, []);
   useEffect(() => () => {
     sessions.current = {};
     for (const field of fields) slots[field].dispose();
@@ -291,6 +315,14 @@ function App() {
         <section>
           <h3>{t.helpViewTitle}</h3>
           <p>{t.gestures} · {t.keyboard}</p>
+          <label>
+            {t.wheelMode}{' '}
+            <select value={wheelMode} onChange={event => setWheelMode(event.currentTarget.value as WheelMode)}>
+              <option value="auto">{t.wheelAuto}</option>
+              <option value="mouse">{t.wheelMouse}</option>
+              <option value="trackpad">{t.wheelTrackpad}</option>
+            </select>
+          </label>
         </section>
         <section>
           <h3>{t.helpDrawingTitle}</h3>
@@ -328,7 +360,7 @@ function App() {
                   compare={layout === 'compare'} duplicateName={bothLoaded && state.A.image?.file.name === state.B.image?.file.name}
                   image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}`}
                   suggestionDisabled={id !== selected || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
-                  view={pane.view} editor={pane.editor} t={t} lang={lang}
+                  view={pane.view} editor={pane.editor} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id)} load={() => chooseSession(id)}
                   fileBusy={!!pane.pending || !!pane.sessionBusy} fileFeedback={pane}
