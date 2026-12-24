@@ -290,7 +290,7 @@ try {
   await assertPng(a, 'Polygon 3', (x, y) => x === 8 && y === 6);
   const csv = (await download(button(a, 'Download CSV'))).bytes.toString();
   assert.deepEqual(csv.split('\r\n').slice(1), ['1,1,26,px^2,104,nm^2,2', '1,3,1,px^2,4,nm^2,2', '']);
-  const session = await download(button(page, 'Save session'));
+  const session = await download(button(a, 'Save edits'));
   assert.match(session.name, /^microseg-session-v2-/);
   const sidecar = JSON.parse(session.bytes);
   assert.deepEqual(sidecar.polygons.map(item => item.mask ?? item.points.length), [wire(edited), wire(second), 4]);
@@ -298,15 +298,15 @@ try {
   await page.reload();
   await click(page, 'EN');
   await choose(button(a, 'Open image'), 'renamed-synthetic.png', sourceA);
-  await choose(button(page, 'Load session'), 'session.json', session.bytes, 'application/json');
-  await page.getByText('Session loaded.', { exact: true }).waitFor();
+  await choose(button(a, 'Load edits'), 'session.json', session.bytes, 'application/json');
+  await a.getByText('Session loaded.', { exact: true }).waitFor();
   assert.equal(await calibration(a).inputValue(), '2');
   assert.equal(await button(row(a, 'Mask 2'), 'Exclude').getAttribute('aria-pressed'), 'true');
   assert.deepEqual((await download(button(a, 'Download CSV'))).bytes.toString(), csv);
   await assertPng(a, 'Mask 1', edited);
   await assertPng(a, 'Mask 2', second);
 
-  await click(page, 'Compare');
+  await click(page, 'Field comparison');
   await choose(button(b, 'Open image'), 'synthetic-b.png', sourceB);
   assert.equal(await row(b, 'Mask 1').count(), 0);
   await selectField('A');
@@ -354,7 +354,7 @@ try {
   }
   status = 200;
   await delayed(a, async () => {
-    await choose(button(page, 'Replace image'), 'replacement.png', replacement);
+    await choose(button(a, 'Open another image'), 'replacement.png', replacement);
     await a.getByRole('img', { name: 'replacement.png' }).waitFor();
   });
   assert.equal(await row(a, 'Mask 1').count(), 0);
@@ -373,12 +373,12 @@ try {
 
   // Load a synthetic session at the annotation cap to verify the notice and
   // recovery through deletion without rendering large fixtures in Chromium.
-  await choose(button(page, 'Replace image'), 'limit.png', sourceA);
+  await choose(button(b, 'Open another image'), 'limit.png', sourceA);
   await b.getByRole('img', { name: 'limit.png' }).waitFor();
   const full = { ...sidecar, nextId: 129, selected: 1, polygons: Array.from({ length: 128 }, (_, i) =>
     ({ id: i + 1, excluded: false, mask: wire(second) })) };
-  await choose(button(page, 'Load session'), 'full.json', Buffer.from(JSON.stringify(full)), 'application/json');
-  await page.getByText('Session loaded.', { exact: true }).waitFor();
+  await choose(button(b, 'Load edits'), 'full.json', Buffer.from(JSON.stringify(full)), 'application/json');
+  await b.getByText('Session loaded.', { exact: true }).waitFor();
   await click(b, 'Mask suggestions');
   await keyboardPrompt(b);
   await click(b, 'Get suggestions');
@@ -387,17 +387,45 @@ try {
   await click(row(b, 'Mask 128'), 'Delete');
   await click(b, 'Accept candidate');
   await row(b, 'Mask 129').waitFor();
+  await page.setViewportSize({ width: 390, height: 750 });
   await click(b, 'New polygon');
   await view(b).press('Space');
   await view(b).press('ArrowRight');
   await view(b).press('Space');
   await view(b).press('ArrowDown');
   await view(b).press('Space');
-  await view(b).press('Enter');
-  await b.getByText('This edit exceeds the session save limits.').waitFor();
+  const details = b.locator('.pane-details');
+  const limitWarning = b.getByRole('alert').filter({ hasText: 'This edit exceeds the session save limits.' });
+  const commitPolygon = button(b, 'Commit polygon');
+  await commitPolygon.scrollIntoViewIfNeeded();
+  const imageGeometry = () => page.locator('.pane .viewport img').evaluateAll(images => images.map(image => {
+    const { x, y, width, height } = image.getBoundingClientRect();
+    return { x, y, width, height, transform: getComputedStyle(image).transform };
+  }));
+  const beforeCommit = await imageGeometry();
+  assert.equal(beforeCommit.length, 2);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert(await details.evaluate(node => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop > 0 && Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
+    }));
+    await commitPolygon.click();
+    await limitWarning.waitFor();
+    assert(await limitWarning.evaluate(node => {
+      const port = node.closest('.pane-details');
+      const { top, bottom, left, right } = node.getBoundingClientRect();
+      const clip = port.getBoundingClientRect();
+      const y = clip.top + port.clientTop;
+      const x = clip.left + port.clientLeft;
+      return top >= y && bottom <= y + port.clientHeight && left >= x && right <= x + port.clientWidth;
+    }), `Save-limit warning clipped on commit attempt ${attempt}`);
+    assert.deepEqual(await imageGeometry(), beforeCommit);
+    assert.equal(await b.locator('.polygon-draft circle:not(.draw-cursor)').count(), 3);
+  }
   assert.equal(await row(b, 'Polygon 130').count(), 0);
   await view(b).press('Escape');
-  const stillSavable = JSON.parse((await download(button(page, 'Save session'))).bytes);
+  await page.setViewportSize({ width: 1360, height: 950 });
+  const stillSavable = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(stillSavable.polygons.length, 128);
 
   await click(page, 'JA');
@@ -405,7 +433,7 @@ try {
   await click(page, 'EN');
   // One valid vertex nudge would push these two polygons over the work budget.
   workImage = await synthetic('#334455', 4000, 4000);
-  await choose(button(page, 'Replace image'), 'work.png', workImage);
+  await choose(button(b, 'Open another image'), 'work.png', workImage);
   await b.getByRole('img', { name: 'work.png' }).waitFor();
   const workPoints = [...Array.from({ length: 253 }, (_, x) => ({ x, y: 100 })),
     { x: 3000, y: 100 }, { x: 3000, y: 1044 }, { x: 100, y: 1044 }];
@@ -414,7 +442,7 @@ try {
     polygons: [{ id: 1, excluded: false, mask: { width: 4000, height: 4000,
       data: Buffer.alloc(2_000_000).toString('base64') } },
     { id: 2, excluded: false, points: workPoints }, { id: 3, excluded: false, points: workPoints }] };
-  await choose(button(page, 'Load session'), 'work.json', Buffer.from(JSON.stringify(workSession)), 'application/json');
+  await choose(button(b, 'Load edits'), 'work.json', Buffer.from(JSON.stringify(workSession)), 'application/json');
   await row(b, 'Polygon 2').waitFor();
   const vertex = button(b, 'Vertex 255');
   await vertex.press('Shift+ArrowDown');
@@ -424,7 +452,7 @@ try {
   // Deleting the final mask switches back to v1; restore it with Undo, then
   // repeat the deletion and verify more than 128 polygon exclusion edits.
   await click(row(b, 'Mask 1'), 'Delete');
-  const polygonSession = JSON.parse((await download(button(page, 'Save session'))).bytes);
+  const polygonSession = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(polygonSession.version, 1);
   assert.deepEqual(polygonSession.polygons.map(item => item.id), [2, 3]);
   await click(b, 'Undo');
@@ -443,7 +471,7 @@ try {
   const dense = { width: 4000, height: 4000, data: Buffer.alloc(2_000_000, 255).toString('base64') };
   const large = { ...workSession, selected: 9, nextId: 10,
     polygons: Array.from({ length: 9 }, (_, i) => ({ id: i + 1, excluded: false, mask: dense })) };
-  await choose(button(page, 'Load session'), 'dense.json', Buffer.from(JSON.stringify(large)), 'application/json');
+  await choose(button(b, 'Load edits'), 'dense.json', Buffer.from(JSON.stringify(large)), 'application/json');
   await row(b, 'Mask 9').waitFor({ timeout: 15000 });
   await click(b, 'Remove pixels');
   await view(b).scrollIntoViewIfNeeded();

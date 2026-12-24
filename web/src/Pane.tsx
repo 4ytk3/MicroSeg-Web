@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import { maskSizeSupported } from './polygonExport';
@@ -6,13 +7,21 @@ import { useMaskTools } from './useMaskTools';
 import type { Copy } from './copy';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
-import type { Preview } from './preview';
+import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
+
+export type FileFeedback = {
+  notice?: { key: keyof Copy; error?: boolean };
+  pending?: boolean;
+  error?: unknown;
+};
 
 type Props = {
   id: 'A' | 'B';
   active: boolean;
+  compare: boolean;
+  duplicateName: boolean;
   image?: Preview;
   token: string | null;
   suggestionScope: string;
@@ -24,6 +33,10 @@ type Props = {
   lang: string;
   activate: () => void;
   open: () => void;
+  save: () => void;
+  load: () => void;
+  fileBusy: boolean;
+  fileFeedback: FileFeedback;
   update: (change: (view: Transform) => Transform) => void;
   geometryActivity: (active: boolean) => void;
   changeEditor: (change: (editor: EditorState) => EditorState) => void;
@@ -44,9 +57,19 @@ function pointString(points: Point[]) {
   return points.map(({ x, y }) => `${x},${y}`).join(' ');
 }
 
-export function Pane({ id, active, image, view, editor, t, lang, activate, open, update, changeEditor: updateEditor, geometryActivity,
+function previewErrorText(error: unknown, t: Copy) {
+  const labels: Record<number, string> = {
+    401: t.launcher, 403: t.forbidden, 413: t.tooLarge, 415: t.unsupported, 422: t.invalid,
+  };
+  if (!(error instanceof PreviewError)) return t.failed;
+  const label = labels[error.status] ?? t.failed;
+  return error.message ? `${label} ${error.message}` : label;
+}
+
+export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag | null>(null);
   const captured = useRef<{ pointer: number; rect: DOMRectReadOnly } | null>(null);
@@ -56,8 +79,10 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [cursor, setCursor] = useState<Point | null>(null);
   const [preview, setPreview] = useState<{ id: number; points: Point[]; pixels: number | null } | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const [sessionLimit, setSessionLimit] = useState(false);
+  const identity = useRef<HTMLSpanElement>(null);
+  const nameText = useRef<HTMLSpanElement>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [polygonWarning, setPolygonWarning] = useState<{ key: 'polygonError' | 'geometrySessionLimit' } | null>(null);
   const scale = image ? fitScale(size.width, size.height, image.width, image.height) : 0;
   const draft = editor.draft;
   const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item);
@@ -74,6 +99,17 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       ? { ...polygon, pixels: preview.pixels } : polygon);
 
   useLayoutEffect(() => {
+    const container = identity.current;
+    const text = nameText.current;
+    if (!container || !text) return;
+    const measure = () => setTruncated(text.getBoundingClientRect().width > container.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [image, compare, lang]);
+
+  useLayoutEffect(() => {
     const node = viewport.current;
     const focused = document.activeElement;
     if (node?.contains(focused) && focused?.matches('[data-vertex][tabindex="-1"]')) {
@@ -82,6 +118,14 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   });
 
   useLayoutEffect(() => finishVertexOnUnmount.current, []);
+
+  useLayoutEffect(() => {
+    if (polygonWarning && details.current) details.current.scrollTop = 0;
+  }, [polygonWarning]);
+
+  useLayoutEffect(() => {
+    if ((pending || error != null || notice) && details.current) details.current.scrollTop = 0;
+  }, [pending, error, notice]);
 
   useEffect(() => {
     const node = viewport.current!;
@@ -112,7 +156,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
       const next = change(old);
       if (old.polygons === next.polygons || !image) return next;
       const allowed = preservesSessionGeometry(image, old, next);
-      setSessionLimit(!allowed);
+      setPolygonWarning(allowed ? null : { key: 'geometrySessionLimit' });
       return allowed ? next : old;
     });
   }
@@ -177,32 +221,35 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
   }
 
   function addPoint(point: Point) {
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     changeEditor(old => old.draft ? { ...old, draft: [...old.draft, point] } : old);
   }
 
   function begin() {
     tools.cancel();
-    setSessionLimit(false);
-    setInvalid(false);
+    setPolygonWarning(null);
     setCursor(boundedPoint(image!.width / 2, image!.height / 2));
     changeEditor(old => ({ ...old, draft: [], overlay: true }));
     viewport.current?.focus({ preventScroll: true });
   }
 
   function cancel() {
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     setCursor(null);
     changeEditor(old => ({ ...old, draft: null }));
+    viewport.current?.focus({ preventScroll: true });
+  }
+
+  function validPolygon(pixels: number | null): pixels is number {
+    if (pixels !== null) return true;
+    setPolygonWarning({ key: 'polygonError' });
+    return false;
   }
 
   function commit() {
     if (!draft || !image || editor.nextId >= Number.MAX_SAFE_INTEGER) return;
     const pixels = measurePolygon(draft, image.width, image.height);
-    setInvalid(pixels === null);
-    if (pixels === null) return;
+    if (!validPolygon(pixels)) return;
     setCursor(null);
     changeEditor(old => {
       const polygon = { id: old.nextId, points: draft, pixels, excluded: false };
@@ -220,8 +267,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     const original = polygon.points[index];
     if (original.x === point.x && original.y === point.y) return;
     const { points, pixels } = vertexEdit(polygon, index, point);
-    setInvalid(pixels === null);
-    if (pixels === null) return;
+    if (!validPolygon(pixels)) return;
     changeEditor(old => editPolygons(old, old.polygons.map(item =>
       item.id === polygon.id ? { ...item, points, pixels } : item), polygon.id));
   }
@@ -230,8 +276,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     if (!scale || event.button !== 0 || !event.isPrimary || drag.current || tools.gesture.current) return;
     activate();
     event.currentTarget.focus({ preventScroll: true });
-    setInvalid(false);
-    setSessionLimit(false);
+    setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
     if (tools.tool && !suggestionDisabled) {
       const point = sourcePoint(event.clientX, event.clientY, rect);
@@ -353,7 +398,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     } else if (draft && event.key === 'Enter') commit();
     else if (draft && event.key === 'Escape') cancel();
     else if (draft && event.key === 'Backspace') {
-      setInvalid(false);
+      setPolygonWarning(null);
       changeEditor(old => old.draft ? { ...old, draft: old.draft.slice(0, -1) } : old);
     } else if (draft && (delta || event.key === ' ')) {
       const point = cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2);
@@ -371,7 +416,7 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
 
   function history(redo: boolean) {
     if (tools.gesture.current) return;
-    setInvalid(false);
+    setPolygonWarning(null);
     changeEditor(old => stepHistory(old, redo));
   }
 
@@ -384,32 +429,51 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
     history(key === 'y' || event.shiftKey);
   }
 
+  const label = `${t.field} ${id}`;
+  const identification = <span className="pane-identity-content" ref={identity}>
+    {(!image || duplicateName || truncated) && <span className="pane-badge" aria-hidden="true">{id}</span>}
+    {image && <span className="filename" title={image.file.name}><span ref={nameText}>{image.file.name}</span></span>}
+  </span>;
+
   return (
     <section className="pane" aria-labelledby={`pane-${id}`} data-active={active} onClick={activate} onKeyDown={historyKey}>
       <div className="pane-head">
-        <h2 id={`pane-${id}`}>{t.field} {id}</h2>
-        {image && <span className="filename" title={image.file.name}>{image.file.name}</span>}
-        {active && <span className="active-label"><span aria-hidden="true">✓</span>{t.selected}</span>}
+        <h2 id={`pane-${id}`} className="sr-only">{label}</h2>
+        {compare
+          ? <button type="button" className="pane-identity" aria-label={label} aria-description={image?.file.name}
+              aria-pressed={active}>{identification}</button>
+          : <div className="pane-identity">{identification}</div>}
+        {image && <>
+          <div className="pane-files" role="group" aria-label={t.session} onClick={event => event.stopPropagation()}>
+            <IconButton icon="replace" label={t.replace} onClick={open} />
+            <IconButton icon="save" label={t.saveSession} disabled={fileBusy} onClick={save} />
+            <IconButton icon="load" label={t.loadSession} disabled={fileBusy} onClick={load} />
+          </div>
+        </>}
       </div>
-      {image && <div className="editor-tools" role="group" aria-label={t.polygons}>
-        {draft ? <>
-          <button onClick={commit}>{t.commit}</button>
-          <button onClick={cancel}>{t.cancel}</button>
-        </> : <button disabled={editor.nextId >= Number.MAX_SAFE_INTEGER} onClick={begin}>{t.newPolygon}</button>}
-        {editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="drawing-help">{t.polygonIdLimit}</p>}
-        <button disabled={!!draft || !!tools.stroke || !editor.past.length} onClick={() => history(false)}>{t.undo}</button>
-        <button disabled={!!draft || !!tools.stroke || !editor.future.length} onClick={() => history(true)}>{t.redo}</button>
-        <button disabled={!!draft} aria-pressed={editor.overlay}
-          onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))}>{t.overlay}</button>
-        {draft && <p id={`drawing-${id}`} className="drawing-help">{t.drawing}</p>}
-      </div>}
+      <div className="editor-tools polygon-tools" role={image ? "group" : undefined} aria-label={image ? t.polygons : undefined}>
+        {image && <>
+          <IconButton icon="polygon" label={t.newPolygon} aria-pressed={!!draft}
+            disabled={!!draft || editor.nextId >= Number.MAX_SAFE_INTEGER} onClick={begin} />
+          <IconButton icon="undo" label={t.undo} disabled={!!draft || !!tools.stroke || !editor.past.length}
+            onClick={() => history(false)} />
+          <IconButton icon="redo" label={t.redo} disabled={!!draft || !!tools.stroke || !editor.future.length}
+            onClick={() => history(true)} />
+          <IconButton icon="overlay" label={t.overlay} disabled={!!draft} aria-pressed={editor.overlay}
+            onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
+          <div className="draft-actions">{draft && <>
+            <IconButton icon="commit" label={t.commit} onClick={commit} />
+            <IconButton icon="cancel" label={t.cancel} onClick={cancel} />
+          </>}</div>
+        </>}
+      </div>
       <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft || !!tools.tool}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
         aria-label={image ? `${t.field} ${id} · ${t.keyboard}` : undefined}
-        aria-describedby={draft ? `drawing-${id}` : tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel'
+        aria-describedby={tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel'
           ? `mask-help-${id}` : undefined}
-        aria-description={tools.tool ? (tools.tool === 'addPixel' || tools.tool === 'removePixel' ? t.brushKeys : t.promptKeys) : undefined}
+        aria-description={draft ? t.drawing : tools.tool ? (tools.tool === 'addPixel' || tools.tool === 'removePixel' ? t.brushKeys : t.promptKeys) : undefined}
         onKeyDown={keydown} onPointerDown={start} onPointerMove={move}
         onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
         {image ? (
@@ -458,26 +522,34 @@ export function Pane({ id, active, image, view, editor, t, lang, activate, open,
             </svg>
             <strong>{t.empty}</strong>
             <p>PNG, JPEG, TIFF</p>
-            <button className={active ? 'primary' : 'secondary'} onClick={open}>{t.open}</button>
+            <button className={active ? 'primary' : 'secondary'} onClick={event => { event.stopPropagation(); open(); }}>{t.open}</button>
           </div>
         )}
       </div>
-      {image && <div className="pane-foot">
-        <span className="pane-info">{image.width} × {image.height} px</span>
-        <div className="view-tools">
-          <button aria-label={t.zoomOut} onClick={() => zoom(0.8)}>−</button>
-          <span className="zoom-value">{Math.round(view.zoom * 100)}%</span>
-          <button aria-label={t.zoomIn} onClick={() => zoom(1.25)}>+</button>
-          <button onClick={reset}>{t.fit}</button>
-        </div>
-      </div>}
-      {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
-        supportsMasks={maskSizeSupported(image.width, image.height)}
-        focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
-      {sessionLimit && <p className="editor-error error" role="alert">{t.geometrySessionLimit}</p>}
-      {invalid && <p className="editor-error error" role="alert">{t.polygonError}</p>}
-      {image && <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
-        polygons={visiblePolygons} change={changeEditor} />}
+      <div className="pane-foot">
+        {image && <>
+          <span className="pane-info">{image.width} × {image.height} px</span>
+          <div className="view-tools">
+            <IconButton icon="minus" label={t.zoomOut} onClick={() => zoom(0.8)} />
+            <span className="zoom-value">{Math.round(view.zoom * 100)}%</span>
+            <IconButton icon="plus" label={t.zoomIn} onClick={() => zoom(1.25)} />
+            <button onClick={reset}>{t.fit}</button>
+          </div>
+        </>}
+      </div>
+      <div className="pane-details" ref={details}>
+        {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
+        {pending && <div className="pane-message" role="status">{t.loading}</div>}
+        {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
+        {notice && <div className={`pane-message${notice.error ? ' error' : ''}`}
+          role={notice.error ? 'alert' : 'status'}>{t[notice.key]}</div>}
+        {image && editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="editor-error error">{t.polygonIdLimit}</p>}
+        {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
+          supportsMasks={maskSizeSupported(image.width, image.height)}
+          focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
+        {image && <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
+          polygons={visiblePolygons} change={changeEditor} />}
+      </div>
     </section>
   );
 }
