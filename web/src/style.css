@@ -6,6 +6,9 @@ html:lang(ja) body {
 }
 button, input { font: inherit; }
 .app {
+  --filmstrip-height: 100px;
+  --filmstrip-space: 0px;
+  --canvas-height: max(260px, calc(100dvh - 150px - var(--filmstrip-space)));
   --bg: #15171b; --surface: #202329; --track: #191c21; --line: #343941;
   --selected: #2b2e31; --hover: #32363a; --pressed: #3b4145;
   --ink: #eef0f0; --muted: #aab0b4; --focus: #a8c8ff; --warning: #f0be88;
@@ -59,14 +62,14 @@ main { position: relative; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .workspace {
   display: grid; grid-template-columns: 48px minmax(0, 1fr);
-  grid-template-areas: "tools views"; min-width: 0;
+  grid-template-areas: "tools views" "filmstrip filmstrip"; min-width: 0;
 }
 .workspace[data-inspector="true"] {
   grid-template-columns: 48px minmax(0, 1fr) var(--inspector-width);
-  grid-template-areas: "tools views inspector";
+  grid-template-areas: "tools views inspector" "filmstrip filmstrip filmstrip";
 }
 .app[data-focus="true"] .workspace {
-  grid-template-columns: minmax(0, 1fr); grid-template-areas: "views";
+  grid-template-columns: minmax(0, 1fr); grid-template-areas: "views" "filmstrip";
 }
 .tool-rail {
   grid-area: tools; border-inline-end: 1px solid var(--line); background: var(--surface);
@@ -108,7 +111,7 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .viewport {
   --focus: #a8c8ff;
   position: relative; display: grid; place-items: center; isolation: isolate; overflow: clip;
-  height: max(260px, calc(100dvh - 150px)); background: var(--canvas); color: var(--ink);
+  height: var(--canvas-height); background: var(--canvas); color: var(--ink);
 }
 .viewport[data-loaded="true"] { cursor: grab; touch-action: none; }
 .viewport[data-loaded="true"]:active { cursor: grabbing; }
@@ -174,7 +177,7 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .polygon-row .row-actions { flex: 0 0 100%; }
 .polygon-list li[data-selected="true"] { background: var(--track); box-shadow: inset 2px 0 var(--active-pane); }
 .selection-measurement {
-  position: sticky; top: 0; z-index: 2; display: grid; gap: 2px; padding: 6px 10px;
+  display: grid; gap: 2px; padding: 6px 10px;
   border-block: 1px solid var(--line); background: var(--surface);
   color: var(--muted); overflow-wrap: anywhere;
 }
@@ -184,11 +187,11 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .inspector {
   grid-area: inspector; position: relative; min-width: 0;
   background: var(--surface); border-inline-start: 1px solid var(--line);
-  display: flex; flex-direction: column; max-height: calc(max(260px, 100dvh - 150px) + 76px);
+  display: flex; flex-direction: column; max-height: calc(var(--canvas-height) + 76px);
 }
 [hidden] { display: none !important; }
 .inspector > h2 { padding: 10px 12px; border-bottom: 1px solid var(--line); }
-.inspector-content { overflow: auto; scrollbar-gutter: stable; scroll-padding-block-start: 66px; }
+.inspector-content { overflow: auto; scrollbar-gutter: stable; }
 .inspector-resize {
   position: absolute; inset: 0 auto 0 -5px; width: 9px; z-index: 2;
   cursor: col-resize; touch-action: none;
@@ -217,10 +220,13 @@ dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .notice { top: 40px; left: 56px; margin: 0; padding: 5px 8px; }
 .error, .notice { color: var(--warning); }
 footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); }
+@media (width > 940px) {
+  .app[data-filmstrip="true"] { --filmstrip-space: var(--filmstrip-height); }
+}
 @media (max-width: 940px) {
   .workspace[data-inspector="true"] {
     grid-template-columns: 48px minmax(0, 1fr);
-    grid-template-areas: "tools views" "inspector inspector";
+    grid-template-areas: "tools views" "filmstrip filmstrip" "inspector inspector";
   }
   .tool-rail .polygon-tools { position: sticky; top: 0; }
   .inspector { max-height: 52dvh; border-inline-start: none; border-top: 1px solid var(--line); }
@@ -261,3 +267,41 @@ footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1p
 .prompt-negative { fill: #ff8c87; stroke: #3c1110; stroke-dasharray: 2 2; }
 .prompt-box { fill: none; stroke: #ffe098; stroke-dasharray: 5 3; }
 .mask-cursor { fill: none; stroke: white; filter: drop-shadow(0 0 1px black); }
+
+.filmstrip {
+  grid-area: filmstrip; min-width: 0; display: flex; gap: 6px; padding: 6px 10px;
+  height: var(--filmstrip-height); overflow-x: auto; overflow-y: hidden;
+  background: var(--track); border-block-start: 1px solid var(--line);
+}
+.filmstrip-item {
+  flex: 0 0 102px; min-width: 0; height: 72px; display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); justify-content: stretch; gap: 2px; padding: 3px;
+}
+.filmstrip-item[aria-pressed="true"] {
+  border: 2px solid var(--active-pane); padding: 2px; background: var(--selected);
+}
+.filmstrip-item[data-compared="true"] { border-style: dashed; border-color: var(--muted); }
+.filmstrip-item:focus-visible { outline-offset: 1px; }
+.filmstrip-preview {
+  position: relative; display: block; width: 100%; height: 100%; border-radius: 3px; background: var(--canvas);
+}
+.filmstrip-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.filmstrip-marker {
+  position: absolute; inset: 2px auto auto 2px; padding: 0 4px; border-radius: 3px;
+  background: var(--ink); color: var(--bg); font-size: 11px; font-weight: 650;
+}
+.filmstrip-item[aria-pressed="true"] .filmstrip-marker {
+  background: var(--active-pane); color: var(--active-badge-ink);
+}
+.filmstrip-caption { display: flex; gap: 3px; min-width: 0; color: var(--muted); font-size: 11px; text-align: start; }
+.filmstrip-caption .filename { font-size: inherit; }
+.filmstrip-feedback {
+  position: absolute; top: 40px; right: 8px; z-index: 3;
+  max-width: min(360px, calc(100% - 16px)); padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--surface);
+}
+.filmstrip-errors { display: flex; align-items: flex-start; }
+.filmstrip-errors ul {
+  margin: 0; padding-inline-start: 18px; color: var(--warning);
+  max-height: 108px; overflow: auto; overflow-wrap: anywhere;
+}
