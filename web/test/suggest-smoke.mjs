@@ -107,9 +107,12 @@ try {
   const selectField = name => click(page, 'Field ' + name);
   const a = page.getByRole('region', { name: 'Field A', exact: true });
   const b = page.getByRole('region', { name: 'Field B', exact: true });
-  const row = (pane, name) => pane.getByRole('group', { name, exact: true });
+  const panePart = (pane, selector) => page.locator(`${selector}[data-field="${pane === b ? 'B' : 'A'}"]`);
+  const inspection = pane => panePart(pane, '.pane-inspection');
+  const rail = pane => panePart(pane, '.polygon-tools');
+  const row = (pane, name) => inspection(pane).getByRole('group', { name, exact: true });
   const view = pane => pane.locator('.viewport');
-  const calibration = pane => pane.getByRole('textbox', { name: 'Calibration (nm/px)' });
+  const calibration = pane => inspection(pane).getByRole('textbox', { name: 'Calibration (nm/px)' });
   async function choose(control, name, buffer, mimeType = 'image/png') {
     const chooser = page.waitForEvent('filechooser');
     await control.click();
@@ -155,36 +158,36 @@ try {
 
   await click(page, 'EN');
   await choose(button(a, 'Open image'), 'synthetic-a.png', sourceA);
-  await click(a, 'Mask suggestions');
-  await a.getByRole('combobox', { name: 'Model' }).selectOption('sam2.1');
-  await click(a, 'Positive point');
+  await click(rail(a), 'Mask suggestions');
+  await inspection(a).getByRole('combobox', { name: 'Model' }).selectOption('sam2.1');
+  await click(inspection(a), 'Positive point');
   await page.mouse.click(...await point(a, 2, 2));
-  await click(a, 'Negative point');
+  await click(inspection(a), 'Negative point');
   await view(a).press('ArrowRight');
   await view(a).press('Space');
-  await click(a, 'Box');
+  await click(inspection(a), 'Box');
   const beforeSpacePan = await a.getByRole('img').boundingBox();
   await page.keyboard.down('Space');
   await drag(a, 5, 5, 6, 6);
   await page.keyboard.up('Space');
   assert.notDeepEqual(await a.getByRole('img').boundingBox(), beforeSpacePan);
-  assert.equal(await button(a, 'Get suggestions').isEnabled(), true);
+  assert.equal(await button(inspection(a), 'Get suggestions').isEnabled(), true);
   await click(a, 'Fit');
   await drag(a, 15, 11, 0, 0);
-  await click(a, 'Get suggestions');
-  await button(a, 'Candidate 2 · 16 pixels').waitFor();
+  await click(inspection(a), 'Get suggestions');
+  await button(inspection(a), 'Candidate 2 · 16 pixels').waitFor();
   assert.deepEqual(requests[0].body, sourceA);
   assert.deepEqual(requests[0].prompt, { model: 'sam2.1', requestId: requests[0].prompt.requestId,
     points: [[2, 2, 1], [3, 2, 0]], box: [0, 0, 16, 12] });
   // A first replacement corner invalidates candidates and blocks old prompt submission.
   await view(a).press('Space');
-  assert.equal(await button(a, 'Get suggestions').isEnabled(), false);
-  assert.equal(await button(a, 'Accept candidate').count(), 0);
+  assert.equal(await button(inspection(a), 'Get suggestions').isEnabled(), false);
+  assert.equal(await button(inspection(a), 'Accept candidate').count(), 0);
   await view(a).press('ArrowRight');
   await view(a).press('ArrowDown');
   await view(a).press('Space');
-  await click(a, 'Get suggestions');
-  await button(a, 'Candidate 2 · 16 pixels').waitFor();
+  await click(inspection(a), 'Get suggestions');
+  await button(inspection(a), 'Candidate 2 · 16 pixels').waitFor();
   assert.deepEqual(requests[1].prompt.box, [0, 0, 2, 2]);
   const replacementPixel = await point(a, 5, 6);
   const beforeBox = await a.getByRole('img').boundingBox();
@@ -192,22 +195,22 @@ try {
   await page.mouse.down();
   assert.deepEqual(await a.getByRole('img').boundingBox(), beforeBox);
   await page.mouse.up();
-  await click(a, 'Get suggestions');
-  await button(a, 'Candidate 2 · 16 pixels').waitFor();
+  await click(inspection(a), 'Get suggestions');
+  await button(inspection(a), 'Candidate 2 · 16 pixels').waitFor();
   assert.deepEqual(requests[2].prompt.box, [5, 6, 6, 7]);
-  assert.equal(await button(a, 'Show candidate').getAttribute('aria-pressed'), 'true');
-  await click(a, 'Show candidate');
+  assert.equal(await button(inspection(a), 'Show candidate').getAttribute('aria-pressed'), 'true');
+  await click(inspection(a), 'Show candidate');
   assert.equal(await a.locator('.mask-overlay').count(), 0);
-  await click(a, 'Accept candidate');
+  await click(inspection(a), 'Accept candidate');
   await assertPng(a, 'Mask 1', inside);
-  await click(a, 'Candidate 2 · 16 pixels');
-  await click(a, 'Accept candidate');
+  await click(inspection(a), 'Candidate 2 · 16 pixels');
+  await click(inspection(a), 'Accept candidate');
   await assertPng(a, 'Mask 2', second);
   // The masks share four source pixels and retain both measurements.
   await calibration(a).fill('2');
-  await a.getByText('160 nm²', { exact: true }).waitFor();
+  await inspection(a).getByText('160 nm²', { exact: true }).waitFor();
   await click(row(a, 'Mask 1'), 'Mask 1');
-  await click(a, 'Add pixels');
+  await click(inspection(a), 'Add pixels');
   const beforeMiddlePan = await a.getByRole('img').boundingBox();
   await drag(a, 0, 0, 1, 0, 'middle');
   assert.notDeepEqual(await a.getByRole('img').boundingBox(), beforeMiddlePan);
@@ -240,12 +243,12 @@ try {
   });
   await drag(a, 0, 0, 1, 0);
   assert.equal(await page.evaluate(() => window.strokeFrames.length), 0);
-  await click(a, 'Undo');
+  await click(rail(a), 'Undo');
   const alpha = (pane, x, y) => pane.locator('.mask-overlay').evaluate(
     (node, [x, y]) => node.getContext('2d').getImageData(x, y, 1, 1).data[3], [x, y]);
   // Removing selected pixels reveals an overlapping mask and clears a pixel
   // with no underlying mask. Cancel, undo and redo each update the canvas.
-  await click(a, 'Remove pixels');
+  await click(inspection(a), 'Remove pixels');
   await page.mouse.move(...await point(a, 4, 5));
   await page.mouse.down();
   await page.mouse.move(...await point(a, 5, 5));
@@ -257,12 +260,12 @@ try {
   assert.equal(await alpha(a, 5, 5), 155);
   await drag(a, 4, 5, 5, 5);
   assert.equal(await alpha(a, 5, 5), 110);
-  await click(a, 'Undo');
+  await click(rail(a), 'Undo');
   assert.equal(await alpha(a, 5, 5), 155);
-  await click(a, 'Redo');
+  await click(rail(a), 'Redo');
   assert.equal(await alpha(a, 5, 5), 110);
-  await click(a, 'Undo');
-  await click(a, 'Add pixels');
+  await click(rail(a), 'Undo');
+  await click(inspection(a), 'Add pixels');
   // Travel out above the image, parallel to its edge, then re-enter.
   const outsideStart = await point(a, 2, -0.65);
   const outsideEnd = await point(a, 6, -0.65);
@@ -274,23 +277,23 @@ try {
   await page.mouse.move(...reentry);
   await page.mouse.up();
   await assertPng(a, 'Mask 1', (x, y) => inside(x, y) || ((x === 2 || x === 6) && y < 2));
-  await click(a, 'Undo');
+  await click(rail(a), 'Undo');
   await drag(a, 3, 4, 8, 4);
-  await click(a, 'Remove pixels');
+  await click(inspection(a), 'Remove pixels');
   for (let i = 0; i < 4; i++) await view(a).press('ArrowLeft');
   for (let i = 0; i < 2; i++) await view(a).press('ArrowUp');
   await view(a).press('Space');
   await assertPng(a, 'Mask 1', edited);
-  await click(a, 'Undo');
+  await click(rail(a), 'Undo');
   await assertPng(a, 'Mask 1', (x, y) => edited(x, y) || (x === 4 && y === 2));
-  await click(a, 'Redo');
+  await click(rail(a), 'Redo');
   await assertPng(a, 'Mask 1', edited);
-  await click(a, 'Exit brush');
+  await click(inspection(a), 'Exit brush');
   await click(row(a, 'Mask 2'), 'Exclude');
-  await a.getByText('104 nm²', { exact: true }).first().waitFor();
+  await inspection(a).getByText('104 nm²', { exact: true }).first().waitFor();
 
   // The existing polygon keyboard workflow remains available alongside masks.
-  await click(a, 'New polygon');
+  await click(rail(a), 'New polygon');
   await view(a).press('Space');
   await view(a).press('ArrowRight');
   await view(a).press('Space');
@@ -300,7 +303,7 @@ try {
   await view(a).press('Space');
   await view(a).press('Enter');
   await assertPng(a, 'Polygon 3', (x, y) => x === 8 && y === 6);
-  const csv = (await download(button(a, 'Download CSV'))).bytes.toString();
+  const csv = (await download(button(inspection(a), 'Download CSV'))).bytes.toString();
   assert.deepEqual(csv.split('\r\n').slice(1), ['1,1,26,px^2,104,nm^2,2', '1,3,1,px^2,4,nm^2,2', '']);
   const session = await download(button(a, 'Save edits'));
   assert.match(session.name, /^microseg-session-v2-/);
@@ -314,35 +317,59 @@ try {
   await a.getByText('Session loaded.', { exact: true }).waitFor();
   assert.equal(await calibration(a).inputValue(), '2');
   assert.equal(await button(row(a, 'Mask 2'), 'Exclude').getAttribute('aria-pressed'), 'true');
-  assert.deepEqual((await download(button(a, 'Download CSV'))).bytes.toString(), csv);
+  assert.deepEqual((await download(button(inspection(a), 'Download CSV'))).bytes.toString(), csv);
   await assertPng(a, 'Mask 1', edited);
   await assertPng(a, 'Mask 2', second);
+
+  for (const toggle of ['Focus mode', 'Inspector']) {
+    await click(row(a, 'Mask 1'), 'Mask 1');
+    await click(inspection(a), 'Add pixels');
+    await click(page, toggle);
+    await page.mouse.click(...await point(a, 0, 0));
+    await view(a).press('Space');
+    await click(page, toggle);
+    await assertPng(a, 'Mask 1', edited);
+    assert.equal(await button(inspection(a), 'Exit brush').count(), 0);
+  }
 
   await click(page, 'Field comparison');
   await choose(button(b, 'Open image'), 'synthetic-b.png', sourceB);
   assert.equal(await row(b, 'Mask 1').count(), 0);
   await selectField('A');
-  await click(a, 'Mask suggestions');
+  await click(rail(a), 'Mask suggestions');
 
   async function keyboardPrompt(pane) {
-    await click(pane, 'Positive point');
+    await click(inspection(pane), 'Positive point');
     await view(pane).press('Space');
   }
   async function delayed(pane, action) {
     hold = true;
     held = undefined;
-    await click(pane, 'Get suggestions');
+    await click(inspection(pane), 'Get suggestions');
     await until(() => held);
     await action();
     hold = false;
     await held.route.fulfill(held.result);
     await page.waitForFunction(requestId => window.lastSuggestionResponse === requestId, held.requestId);
-    assert.equal(await button(pane, 'Accept candidate').count(), 0);
+    assert.equal(await button(inspection(pane), 'Accept candidate').count(), 0);
   }
+  for (const toggle of ['Focus mode', 'Inspector']) {
+    await keyboardPrompt(a);
+    await delayed(a, async () => {
+      await click(page, toggle);
+      await page.mouse.click(...await point(a, 0, 0));
+      await view(a).press('Space');
+      assert.equal(await a.locator('.mask-guides').count(), 0);
+      await click(page, toggle);
+    });
+    assert.equal(await button(inspection(a), 'Positive point').getAttribute('aria-pressed'), 'false');
+    assert.equal(await button(inspection(a), 'Get suggestions').isEnabled(), false);
+  }
+
   await keyboardPrompt(a);
   hold = true;
   held = undefined;
-  await click(a, 'Get suggestions');
+  await click(inspection(a), 'Get suggestions');
   await until(() => held);
   const beforeNavigation = await b.getByRole('img').boundingBox();
   await drag(b, 5, 5, 6, 6, 'middle');
@@ -362,24 +389,24 @@ try {
   assert.equal(await a.getAttribute('data-active'), 'true');
   hold = false;
   await held.route.fulfill(held.result);
-  await button(a, 'Accept candidate').waitFor();
-  assert.equal(await button(a, 'Positive point').getAttribute('aria-pressed'), 'true');
-  await click(a, 'Cancel suggestions');
+  await button(inspection(a), 'Accept candidate').waitFor();
+  assert.equal(await button(inspection(a), 'Positive point').getAttribute('aria-pressed'), 'true');
+  await click(inspection(a), 'Cancel suggestions');
   await view(b).press('0');
   await selectField('A');
 
   await keyboardPrompt(a);
-  await delayed(a, () => click(a, 'Cancel suggestions'));
+  await delayed(a, () => click(inspection(a), 'Cancel suggestions'));
   await keyboardPrompt(a);
   await delayed(a, async () => {
-    await click(a, 'Box');
+    await click(inspection(a), 'Box');
     await view(a).press('Space');
-    assert.equal(await button(a, 'Get suggestions').isEnabled(), false);
+    assert.equal(await button(inspection(a), 'Get suggestions').isEnabled(), false);
   });
   await view(a).press('ArrowDown');
   await view(a).press('Space');
-  assert.equal(await button(a, 'Get suggestions').isEnabled(), true);
-  await click(a, 'Cancel suggestions');
+  assert.equal(await button(inspection(a), 'Get suggestions').isEnabled(), true);
+  await click(inspection(a), 'Cancel suggestions');
   await keyboardPrompt(a);
   await delayed(a, async () => {
     await selectField('B');
@@ -390,8 +417,8 @@ try {
   for (const [code, message] of [[503, 'The selected model is unavailable.'],
     [429, 'Inference is busy. Try again shortly.'], [422, 'The points or box are invalid.']]) {
     status = code;
-    await click(a, 'Get suggestions');
-    await a.getByText(message, { exact: true }).waitFor();
+    await click(inspection(a), 'Get suggestions');
+    await inspection(a).getByText(message, { exact: true }).waitFor();
   }
   status = 200;
   await delayed(a, async () => {
@@ -401,14 +428,14 @@ try {
   assert.equal(await row(a, 'Mask 1').count(), 0);
 
   await selectField('B');
-  await click(b, 'Mask suggestions');
-  await click(b, 'Box');
+  await click(rail(b), 'Mask suggestions');
+  await click(inspection(b), 'Box');
   await view(b).press('Space');
   await view(b).press('ArrowRight');
   await view(b).press('ArrowDown');
   await view(b).press('Space');
-  await click(b, 'Get suggestions');
-  await click(b, 'Accept candidate');
+  await click(inspection(b), 'Get suggestions');
+  await click(inspection(b), 'Accept candidate');
   assert.deepEqual(requests.at(-1).body, sourceB);
   assert.deepEqual(requests.at(-1).prompt.box, [8, 6, 10, 8]);
 
@@ -420,24 +447,24 @@ try {
     ({ id: i + 1, excluded: false, mask: wire(second) })) };
   await choose(button(b, 'Load edits'), 'full.json', Buffer.from(JSON.stringify(full)), 'application/json');
   await b.getByText('Session loaded.', { exact: true }).waitFor();
-  await click(b, 'Mask suggestions');
+  await click(rail(b), 'Mask suggestions');
   await keyboardPrompt(b);
-  await click(b, 'Get suggestions');
-  await b.getByText('This session is at its save limit. Delete an annotation to accept another mask.').waitFor();
-  assert.equal(await button(b, 'Accept candidate').isEnabled(), false);
+  await click(inspection(b), 'Get suggestions');
+  await inspection(b).getByText('This session is at its save limit. Delete an annotation to accept another mask.').waitFor();
+  assert.equal(await button(inspection(b), 'Accept candidate').isEnabled(), false);
   await click(row(b, 'Mask 128'), 'Delete');
-  await click(b, 'Accept candidate');
+  await click(inspection(b), 'Accept candidate');
   await row(b, 'Mask 129').waitFor();
   await page.setViewportSize({ width: 390, height: 750 });
-  await click(b, 'New polygon');
+  await click(rail(b), 'New polygon');
   await view(b).press('Space');
   await view(b).press('ArrowRight');
   await view(b).press('Space');
   await view(b).press('ArrowDown');
   await view(b).press('Space');
-  const details = b.locator('.pane-details');
+  const details = page.locator('.inspector-content');
   const limitWarning = b.getByRole('alert').filter({ hasText: 'This edit exceeds the session save limits.' });
-  const commitPolygon = button(b, 'Commit polygon');
+  const commitPolygon = button(rail(b), 'Commit polygon');
   await commitPolygon.scrollIntoViewIfNeeded();
   const imageGeometry = () => page.locator('.pane .viewport img').evaluateAll(images => images.map(image => {
     const { x, y, width, height } = image.getBoundingClientRect();
@@ -470,7 +497,7 @@ try {
   assert.equal(stillSavable.polygons.length, 128);
 
   await click(page, 'JA');
-  await page.getByRole('region', { name: '視野 B', exact: true }).getByRole('button', { name: '画素を追加' }).waitFor();
+  await inspection(b).getByRole('button', { name: '画素を追加' }).waitFor();
   await click(page, 'EN');
   // One valid vertex nudge would push these two polygons over the work budget.
   workImage = await synthetic('#334455', 4000, 4000);
@@ -496,16 +523,16 @@ try {
   const polygonSession = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(polygonSession.version, 1);
   assert.deepEqual(polygonSession.polygons.map(item => item.id), [2, 3]);
-  await click(b, 'Undo');
+  await click(rail(b), 'Undo');
   await row(b, 'Mask 1').waitFor();
-  await click(b, 'Redo');
+  await click(rail(b), 'Redo');
   const excludePolygon = button(row(b, 'Polygon 2'), 'Exclude');
   await excludePolygon.evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
   assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
-  await button(b, 'Undo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
+  await button(rail(b), 'Undo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
   assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'false');
   assert.equal(await row(b, 'Mask 1').count(), 0);
-  await button(b, 'Redo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
+  await button(rail(b), 'Redo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
   assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
 
   // Benchmark actual pointer events against nine overlapping 16M-pixel masks.
@@ -514,7 +541,7 @@ try {
     polygons: Array.from({ length: 9 }, (_, i) => ({ id: i + 1, excluded: false, mask: dense })) };
   await choose(button(b, 'Load edits'), 'dense.json', Buffer.from(JSON.stringify(large)), 'application/json');
   await row(b, 'Mask 9').waitFor({ timeout: 15000 });
-  await click(b, 'Remove pixels');
+  await click(inspection(b), 'Remove pixels');
   await view(b).scrollIntoViewIfNeeded();
   const rect = await b.getByRole('img').boundingBox();
   const startX = Math.round(rect.x + rect.width / 2), startY = Math.round(rect.y + rect.height / 2);

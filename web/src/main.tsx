@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
 import { IconButton } from './IconButton';
@@ -16,6 +16,9 @@ const token = readToken(location.hash, () => {
   getItem: key => sessionStorage.getItem(key),
   setItem: (key, value) => sessionStorage.setItem(key, value),
 });
+
+const minInspector = 224;
+const maxInspector = 400;
 
 const fields = ['A', 'B'] as const;
 type Field = typeof fields[number];
@@ -45,6 +48,12 @@ function dirty({ editor, cleanEditor, geometryEditing }: FieldState) {
 
 function App() {
   const [layout, setLayout] = useState<'focus' | 'compare'>('focus');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [focused, setFocused] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState(270);
+  const resizeStart = useRef<{ pointer: number; x: number; width: number } | null>(null);
+  const [rail, setRail] = useState<HTMLDivElement | null>(null);
+  const [inspectorContent, setInspectorContent] = useState<HTMLDivElement | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [lang, setLang] = useState<'ja' | 'en'>('ja');
   const [wheelMode, setWheelMode] = useState<WheelMode>('auto');
@@ -269,13 +278,18 @@ function App() {
 
   const field = state[selected];
   const { image } = field;
-  const intl = new Intl.NumberFormat(lang);
+  useLayoutEffect(() => {
+    if (inspectorContent) inspectorContent.scrollTop = 0;
+  }, [inspectorContent, selected, image, field.sessionRevision]);
+  const showInspector = !!image && inspectorOpen && !focused;
+  function resizeInspector(width: number) {
+    setInspectorWidth(Math.max(minInspector, Math.min(maxInspector, Math.round(width))));
+  }
 
   return (
-    <div className="app" data-theme={theme}>
+    <div className="app" data-theme={theme} data-focus={focused}>
       <header className="topbar">
-        <div className="brand"><span aria-hidden="true" className="brand-mark"><i /></span>MicroSeg
-        </div>
+        <div className="brand">MicroSeg Studio</div>
         <div className="work-actions">
           <div className="segments" role="group" aria-label={t.layout}>
             <IconButton icon="single" label={t.focus} aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')} />
@@ -286,6 +300,19 @@ function App() {
               {id}
             </button>)}
           </div>}
+        </div>
+        <div className="workspace-actions">
+          <IconButton icon="inspector" label={t.inspector} aria-pressed={showInspector} aria-controls="studio-inspector" disabled={!image}
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              if (focused) { setFocused(false); setInspectorOpen(true); }
+              else setInspectorOpen(!inspectorOpen);
+            }} />
+          <IconButton icon="focusMode" label={t.focusMode} aria-pressed={focused}
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              setFocused(!focused);
+            }} />
         </div>
         <div className="top-actions">
           <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={theme === 'dark' ? t.light : t.dark}
@@ -339,15 +366,18 @@ function App() {
         <input type="file" ref={input} onChange={open} hidden />
         <input type="file" ref={sessionInput} accept=".json,application/json"
           onChange={openSession} hidden />
-        {!token && <p className="notice">{t.launcher}</p>}
-        <div className={`workspace ${layout}`}>
+        {!token && <p className="notice" role="status">{t.launcher}</p>}
+        <div className={`workspace ${layout}`} data-inspector={showInspector}
+          style={{ '--inspector-width': `${inspectorWidth}px` } as CSSProperties}>
+          <div className="tool-rail" ref={setRail} role="group" aria-label={t.tools} hidden={focused} />
           <div className="panes" role="region" aria-label={t.views}>
             {(layout === 'focus' ? [selected] : fields).map(id => {
               const pane = state[id];
               const switched = fieldSwitches.current;
+              const suggestionDisabled = id !== selected || !!pane.pending || !!pane.sessionBusy;
               function currentSuggestion() {
                 const current = latest.current[id];
-                return activeField.current === id && switched === fieldSwitches.current
+                return showInspector && activeField.current === id && switched === fieldSwitches.current
                   && current.image === pane.image && current.sessionRevision === pane.sessionRevision
                   && current.replacementRevision === pane.replacementRevision && !current.pending && !current.sessionBusy;
               }
@@ -358,8 +388,13 @@ function App() {
               return <div className="pane-stack" key={id}>
                 <Pane key={`${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === selected}
                   compare={layout === 'compare'} duplicateName={bothLoaded && state.A.image?.file.name === state.B.image?.file.name}
-                  image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}`}
-                  suggestionDisabled={id !== selected || !!pane.pending || !!pane.sessionBusy} currentSuggestion={currentSuggestion}
+                  rail={id === selected ? rail : null}
+                  inspector={id === selected ? inspectorContent : null}
+                  outlineSelectionEnabled={!focused}
+                  inspectorVisible={showInspector}
+                  revealInspector={() => setInspectorOpen(true)}
+                  image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}:${showInspector}`}
+                  suggestionDisabled={suggestionDisabled} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id)} load={() => chooseSession(id)}
@@ -372,15 +407,33 @@ function App() {
               </div>;
             })}
           </div>
-          {image && <aside className="inspector" aria-labelledby="details">
-            <h2 id="details">{t.metadata}</h2>
-            <dl>
-              <div><dt>{t.file}</dt><dd className="detail-name">{image.file.name}</dd></div>
-              <div><dt>{t.dimensions}</dt><dd>{intl.format(image.width)} × {intl.format(image.height)} px</dd></div>
-              <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
-              <div><dt>{t.bytes}</dt><dd>{intl.format(image.file.size)} B</dd></div>
-            </dl>
-          </aside>}
+          <aside id="studio-inspector" className="inspector" aria-labelledby="inspector-title" aria-description={`${t.field} ${selected}`} hidden={!showInspector}>
+            <div className="inspector-resize" role="separator" tabIndex={0} aria-orientation="vertical"
+              aria-label={t.inspectorWidth} aria-controls="studio-inspector"
+              aria-valuemin={minInspector} aria-valuemax={maxInspector} aria-valuenow={inspectorWidth}
+              onKeyDown={event => {
+                const widths: Record<string, number> = {
+                  ArrowLeft: inspectorWidth + 16, ArrowRight: inspectorWidth - 16,
+                  Home: minInspector, End: maxInspector,
+                };
+                if (!Object.hasOwn(widths, event.key)) return;
+                event.preventDefault();
+                resizeInspector(widths[event.key]);
+              }}
+              onPointerDown={event => {
+                if (!event.isPrimary || event.button !== 0) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                const width = event.currentTarget.parentElement!.getBoundingClientRect().width;
+                resizeStart.current = { pointer: event.pointerId, x: event.clientX, width };
+              }}
+              onPointerMove={event => {
+                const start = resizeStart.current;
+                if (start?.pointer === event.pointerId) resizeInspector(start.width + start.x - event.clientX);
+              }}
+              onLostPointerCapture={() => { resizeStart.current = null; }} />
+            <h2 id="inspector-title">{t.inspector}</h2>
+            <div className="inspector-content" ref={setInspectorContent} />
+          </aside>
         </div>
         <footer><span>{image ? t.displayOnly : t.limits}</span></footer>
       </main>

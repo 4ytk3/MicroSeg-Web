@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { Copy } from './copy';
 import { MAX_POINTS, models, type Model } from './suggest';
 import type { MaskTool, useMaskTools } from './useMaskTools';
@@ -8,12 +7,12 @@ type Props = {
   t: Copy;
   tools: ReturnType<typeof useMaskTools>;
   disabled: boolean;
+  expanded: boolean;
   supportsMasks: boolean;
   focusImage: () => void;
 };
 
-export function MaskControls({ id, t, tools, disabled, supportsMasks, focusImage }: Props) {
-  const [expanded, setExpanded] = useState(false);
+export function MaskControls({ id, t, tools, disabled, expanded, supportsMasks, focusImage }: Props) {
   const { tool, feedback, candidates, accepted, cursor } = tools;
   const messages = {
     sending: t.suggestSending, unavailable: t.suggestUnavailable, busy: t.suggestBusy,
@@ -33,11 +32,6 @@ export function MaskControls({ id, t, tools, disabled, supportsMasks, focusImage
 
   return <div className="mask-controls">
     <div className="editor-tools" role="group" aria-label={t.maskTools}>
-      <button aria-expanded={expanded} aria-controls={`suggest-${id}`} disabled={disabled || !supportsMasks}
-        onClick={() => {
-          if (expanded) tools.cancel();
-          setExpanded(!expanded);
-        }}>{t.suggestTools}</button>
       {tools.selected && !disabled && brushTools.map(toolButton)}
       {brush && <button onClick={tools.cancel}>{t.stopBrush}</button>}
       {brush && <p className="drawing-help">{t.brushKeys}</p>}
