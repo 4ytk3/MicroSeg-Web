@@ -9,10 +9,12 @@ type Props = {
   lang: string;
   editor: EditorState;
   polygons: Annotation[];
+  width: number;
+  height: number;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change }: Props) {
   const calibration = parseCalibration(editor.calibration);
   const invalidCalibration = Number.isNaN(calibration);
   const number = new Intl.NumberFormat(lang, { maximumSignificantDigits: 10 });
@@ -21,6 +23,8 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
   const included = polygons.filter(polygon => !polygon.excluded);
   const total = included.reduce((sum, polygon) => sum + polygon.pixels, 0);
   const drawing = editor.draft !== null;
+  const selected = polygons.find(polygon => polygon.id === editor.selected);
+  const annotationName = (polygon: Annotation) => `${'mask' in polygon ? t.mask : t.polygon} ${count.format(polygon.id)}`;
 
   function area(pixels: number) {
     if (calibration === null) return <span>{count.format(pixels)} px²</span>;
@@ -35,6 +39,10 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
 
   return (
     <div className="measurements">
+      {selected && <div className="selection-measurement">
+        <span>{annotationName(selected)} · {t.area}</span>
+        <strong>{area(selected.pixels)}</strong>
+      </div>}
       <div className="measurement-summary">
         <label className="calibration">
           {t.calibration}
@@ -57,14 +65,14 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
       </div>
       {polygons.length > 0 && <ul className="polygon-list" aria-label={polygons.some(item => 'mask' in item) ? t.annotations : t.polygons}>
         {polygons.map((polygon, index) => {
-          const name = `${'mask' in polygon ? t.mask : t.polygon} ${count.format(polygon.id)}`;
+          const name = annotationName(polygon);
           return <li key={polygon.id} data-selected={editor.selected === polygon.id}>
             <div className="polygon-row" role="group" aria-label={name}>
               <button aria-pressed={editor.selected === polygon.id} disabled={drawing}
                 onClick={() => change(old => ({ ...old, selected: polygon.id }))}>{name}</button>
               <div className="measure-values">
                 <span>{count.format(polygon.pixels)} {t.pixels}</span>
-                {area(polygon.pixels)}
+                {selected !== polygon && area(polygon.pixels)}
               </div>
               <div className="row-actions">
                 <button aria-label={t.exclude} aria-pressed={polygon.excluded} disabled={drawing}
@@ -75,7 +83,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, change }: P
                 <button disabled={drawing} onClick={() => change(old => editPolygons(old,
                   old.polygons.filter(item => item.id !== polygon.id),
                   old.selected === polygon.id ? null : old.selected))}>{t.remove}</button>
-                <PolygonMaskExport field={id} lang={lang} disabled={drawing} polygon={editor.polygons[index]} name={name} />
+                <PolygonMaskExport field={id} lang={lang} disabled={drawing} polygon={editor.polygons[index]} name={name} width={width} height={height} />
               </div>
             </div>
           </li>;

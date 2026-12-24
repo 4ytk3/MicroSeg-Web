@@ -4,6 +4,9 @@ import { createPortal } from 'react-dom';
 const paths = {
   sun: 'M8 1v2m0 10v2M1 8h2m10 0h2M3 3l1.4 1.4m7.2 7.2L13 13M3 13l1.4-1.4m7.2-7.2L13 3 M11.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
   moon: 'M14 9.2A6 6 0 0 1 6.8 2 6 6 0 1 0 14 9.2Z',
+  inspector: 'M2 3h12v10H2zM10 3v10',
+  focusMode: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
+  suggest: 'M8 1.5 9.7 6.3 14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7Z',
   single: 'M2 3h12v10H2z',
   split: 'M2 3h12v10H2zM8 3v10',
   replace: 'M1.5 12.5v-9h9m-9 7 3-3 3 3m2-3h5m-2-2 2 2-2 2m2 3H9.5m2-2-2 2 2 2',

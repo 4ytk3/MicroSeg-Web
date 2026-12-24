@@ -89,7 +89,7 @@ def run():
         page.keyboard.press("Escape")
         expect(page.locator(".icon-tooltip")).to_have_count(0)
         assert banner.locator(".work-actions").bounding_box()["y"] < 49
-        assert banner.bounding_box()["height"] == 49
+        assert banner.bounding_box()["height"] == 48
         assert page.url == f"{ORIGIN}/"
         assert page.evaluate("localStorage.length") == 0
         assert page.evaluate("sessionStorage.getItem('microseg.viewer.token')") == TOKEN
@@ -102,8 +102,27 @@ def run():
         page.get_by_role("button", name="EN", exact=True).click()
         page.get_by_role("button", name="Switch to light theme", exact=True).click()
         expect(page.get_by_role("heading", name="Single field")).to_be_visible()
+        expect(banner.get_by_text("MicroSeg Studio", exact=True)).to_be_visible()
+        inspector_toggle = banner.get_by_role("button", name="Inspector", exact=True)
+        focus_toggle = banner.get_by_role("button", name="Focus mode", exact=True)
+        inspector = page.get_by_role("complementary", name="Inspector", exact=True)
+        rail = page.get_by_role("group", name="Tools", exact=True)
         a = page.get_by_role("region", name="Field A", exact=True)
         b = page.get_by_role("region", name="Field B", exact=True)
+
+        def pane_part(field, selector):
+            field_id = "B" if field == b or field == "B" else "A"
+            return page.locator(f'{selector}[data-field="{field_id}"]')
+
+        def tools(field):
+            return pane_part(field, ".polygon-tools")
+
+        def inspection(field):
+            return pane_part(field, ".pane-inspection")
+
+        def activate_field(field_id):
+            page.get_by_role("button", name=f"Field {field_id}", exact=True).click()
+
         expect(banner.get_by_role("button", name="Field A", exact=True)).to_have_count(0)
 
         expect(page.get_by_role("button", name="Open image", exact=True)).to_have_count(1)
@@ -166,13 +185,12 @@ def run():
         expect(page.get_by_text("16 bit", exact=True)).to_be_visible()
         viewport = a.locator(".viewport")
         viewport.scroll_into_view_if_needed()
-        box = viewport.bounding_box()
 
         def wheel(target, dx=0, dy=0, ctrl=False):
             return target.evaluate("""(node, [deltaX, deltaY, ctrlKey]) => {
                 const { x, y, width, height } = node.getBoundingClientRect();
                 const event = new WheelEvent('wheel', { deltaX, deltaY, ctrlKey,
-                    clientX: x + width * 0.4, clientY: y + height * 0.6, bubbles: true, cancelable: true });
+                    clientX: Math.round(x + width * 0.4), clientY: Math.round(y + height * 0.6), bubbles: true, cancelable: true });
                 return !node.dispatchEvent(event);
             }""", [dx, dy, ctrl])
 
@@ -186,11 +204,15 @@ def run():
         assert abs(scrolled["x"] - fit["x"] + 8) < 0.05
         assert abs(scrolled["y"] - fit["y"] - 13) < 0.05
         assert not wheel(banner, dy=-100, ctrl=True)
+        box = viewport.evaluate("""node => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return { x: x + window.scrollX, y: y + window.scrollY, width, height };
+        }""")
         assert wheel(viewport, dy=-100, ctrl=True)
         expect(zoom).to_have_text("122%")
         pinched = image_geometry(a)
-        anchor_x = box["x"] + box["width"] * 0.4
-        anchor_y = box["y"] + box["height"] * 0.6
+        anchor_x = round(box["x"] + box["width"] * 0.4)
+        anchor_y = round(box["y"] + box["height"] * 0.6)
         for axis, anchor, length in (("x", anchor_x, "width"), ("y", anchor_y, "height")):
             assert abs((anchor - pinched[axis]) / pinched[length] - (anchor - fit[axis]) / fit[length]) < 0.0001
 
@@ -247,6 +269,9 @@ def run():
         assert panned != initial
 
         page.get_by_role("button", name="Field comparison").click()
+        assert a.locator(".viewport").bounding_box()["y"] == b.locator(".viewport").bounding_box()["y"]
+        assert a.locator(".viewport").bounding_box()["x"] < b.locator(".viewport").bounding_box()["x"]
+        expect(inspector).to_have_count(1)
         expect(banner.get_by_role("button", name="Field B", exact=True)).to_have_count(0)
         expect(a.locator(".pane-badge")).to_have_count(0)
         expect(b.locator(".pane-badge")).to_have_text("B")
@@ -262,7 +287,11 @@ def run():
         expect(a.locator(".viewport")).to_have_css("height", "255px")
         page.wait_for_function("""() => {
             const img = document.querySelector('.compare .viewport img');
-            return img?.style.height === '317.5px';
+            if (!img?.naturalWidth) return false;
+            const { clientWidth, clientHeight } = img.parentElement;
+            return Math.abs(img.getBoundingClientRect().height -
+                Math.min(clientWidth / img.naturalWidth, clientHeight / img.naturalHeight) *
+                img.naturalHeight * 1.25) < 0.1;
         }""")
         before_second = image_geometry(a)
         b_viewport = b.locator(".viewport")
@@ -284,8 +313,14 @@ def run():
         assert image_geometry(b)["inline"] != before_scroll["inline"]
         assert image_geometry(a) == before_second
         b.get_by_role("button", name="Fit", exact=True).click()
-        b.get_by_role("button", name="New polygon").click()
-        a.get_by_role("button", name="New polygon").click()
+        tools(b).get_by_role("button", name="New polygon").click()
+        activate_field("A")
+        tools(a).get_by_role("button", name="New polygon").click()
+        for key in ("Space", "Backspace", "Enter"):
+            b_viewport.press(key)
+            expect(b.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(0)
+            expect(b.get_by_role("alert")).to_have_count(0)
+            expect(a).to_have_attribute("data-active", "true")
         help_key = banner.get_by_role("button", name="Workspace help")
         for focus in (help_key, a.locator(".viewport")):
             focus.focus()
@@ -312,9 +347,10 @@ def run():
         help_key.press("Space")
         expect(page.get_by_role("dialog")).to_be_visible()
         page.keyboard.press("Escape")
-        a.get_by_role("button", name="Cancel", exact=True).click()
-        b.get_by_role("button", name="Cancel", exact=True).click()
-        calibration_input = b.locator(".calibration input")
+        tools(a).get_by_role("button", name="Cancel", exact=True).click()
+        activate_field("B")
+        tools(b).get_by_role("button", name="Cancel", exact=True).click()
+        calibration_input = inspection(b).locator(".calibration input")
         calibration_input.press("Space")
         expect(calibration_input).to_have_value(" ")
         calibration_input.fill("")
@@ -329,6 +365,16 @@ def run():
         assert single_help_box == compare_help_box
         assert abs(single_help_box["y"] - brand_box["y"]) <= 4
         assert single_help_box["x"] + single_help_box["width"] >= 378
+        page.set_viewport_size({"width": 460, "height": 800})
+        theme_control = banner.get_by_role("button", name="Switch to dark theme")
+        for control in (theme_control, banner.get_by_role("button", name="EN"), narrow_help):
+            control.click()
+            if control == theme_control:
+                banner.get_by_role("button", name="Switch to light theme").click()
+            if control == narrow_help:
+                expect(page.get_by_role("dialog")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(narrow_help).to_be_focused()
         page.set_viewport_size({"width": 1280, "height": 800})
         expect(b.get_by_role("img")).to_be_visible()
         expect(a).to_have_count(0)
@@ -347,7 +393,9 @@ def run():
             return box["x"] + x * box["width"] / width, box["y"] + y * box["height"] / height
 
         def draw(field, vertices, expected_geometry=None):
-            field.get_by_role("button", name="New polygon").click()
+            if field.get_attribute("data-active") != "true":
+                activate_field("A" if field == a else "B")
+            tools(field).get_by_role("button", name="New polygon").click()
             field.locator(".viewport").scroll_into_view_if_needed()
             if expected_geometry is not None:
                 assert image_geometry(field) == expected_geometry
@@ -391,7 +439,7 @@ def run():
         viewport.press("0")
 
         def select(field, number):
-            return field.get_by_role("button", name=f"Polygon {number}", exact=True)
+            return inspection(field).get_by_role("button", name=f"Polygon {number}", exact=True)
 
         def download(button, filename_pattern):
             with page.expect_download() as event:
@@ -421,38 +469,82 @@ def run():
             assert actual[:2] == [width, height]
             assert actual[2] == expected, "The downloaded mask differs from the source-pixel fixture"
 
-        csv_a = a.get_by_role("button", name="Download CSV", exact=True)
+        csv_a = inspection(a).get_by_role("button", name="Download CSV", exact=True)
         expect(csv_a).to_be_disabled()
         rectangle = [(4, 3), (14, 3), (14, 9), (4, 9)]
+        separator = page.get_by_role("separator", name="Inspector width")
+        expect(separator).to_have_attribute("aria-valuenow", "270")
+        canvas_width = viewport.bounding_box()["width"]
+        separator.press("ArrowLeft")
+        expect(separator).to_be_focused()
+        expect(separator).to_have_attribute("aria-valuenow", "286")
+        assert viewport.bounding_box()["width"] == canvas_width - 16
+        handle = separator.bounding_box()
+        page.mouse.move(handle["x"] + handle["width"] / 2, handle["y"] + 60)
+        page.mouse.down()
+        page.mouse.move(handle["x"] + handle["width"] / 2 + 16, handle["y"] + 60)
+        page.mouse.up()
+        expect(separator).to_have_attribute("aria-valuenow", "270")
+        inspector_toggle.press("Enter")
+        expect(inspector_toggle).to_be_focused()
+        expect(inspector).to_be_hidden()
+        expect(rail).to_be_visible()
+        focus_toggle.press("Space")
+        expect(rail).to_be_hidden()
+        expect(inspector).to_be_hidden()
+        focus_toggle.press("Space")
+        expect(focus_toggle).to_be_focused()
+        expect(rail).to_be_visible()
+        expect(inspector).to_be_hidden()
+        inspector_toggle.press("Enter")
+        expect(inspector).to_be_visible()
         fit_geometry = image_geometry(a)
         draw(a, rectangle, fit_geometry)
+        draft = a.locator(".polygon-draft polyline")
+        vertices = draft.get_attribute("points")
+        focus_toggle.press("Enter")
+        expect(inspector).to_be_hidden()
+        page.mouse.click(*image_point(a, 25, 25))
+        for key in ("Space", "Backspace", "Enter", "Escape"):
+            viewport.press(key)
+            expect(draft).to_have_attribute("points", vertices)
+        focus_toggle.press("Enter")
+        expect(inspector).to_be_visible()
+        expect(focus_toggle).to_be_focused()
+        expect(draft).to_have_attribute("points", vertices)
+        page.wait_for_function("""([width, height]) => {
+            const rect = document.querySelector('.viewport img').getBoundingClientRect();
+            return rect.width === width && rect.height === height;
+        }""", arg=[fit_geometry["width"], fit_geometry["height"]])
+        assert image_geometry(a) == fit_geometry
         expect(csv_a).to_be_disabled()
         a.locator(".viewport").press("Enter")
         assert image_geometry(a) == fit_geometry
-        expect(a.get_by_text("60 px²", exact=True)).to_have_count(2)
-        calibration_a = a.get_by_role("textbox", name="Calibration (nm/px)")
+        expect(inspection(a).get_by_text("60 px²", exact=True)).to_have_count(2)
+        calibration_a = inspection(a).get_by_role("textbox", name="Calibration (nm/px)")
         calibration_a.fill("2")
-        expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
+        expect(inspector.locator(".selection-measurement strong")).to_have_text("240 nm²")
+        expect(inspection(a).get_by_text("240 nm²", exact=True)).to_have_count(2)
         calibration_a.fill("0")
         assert image_geometry(a) == fit_geometry
-        expect(a.get_by_text("Enter a positive finite calibration.")).to_be_visible()
-        expect(a.get_by_text("60 px²", exact=True)).to_have_count(0)
+        expect(inspection(a).get_by_text("Enter a positive finite calibration.")).to_be_visible()
+        expect(inspection(a).get_by_text("60 px²", exact=True)).to_have_count(0)
         calibration_a.fill("2")
 
         a.get_by_role("button", name="Zoom in").click()
-        expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
+        expect(inspection(a).get_by_text("240 nm²", exact=True)).to_have_count(2)
         expect(a.locator(".polygon-line")).to_have_attribute("points", "4,3 14,3 14,9 4,9")
         viewport.press("ArrowRight")
         panned_geometry = image_geometry(a)
         help_button = banner.get_by_role("button", name="Workspace help")
         dialog = page.get_by_role("dialog", name="Workspace help")
-        expect(a.get_by_role("button", name="Commit polygon")).to_have_count(0)
-        expect(a.get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
-        persistent = [a.get_by_role("button", name=name, exact=True)
+        expect(tools(a).get_by_role("button", name="Commit polygon")).to_have_count(0)
+        expect(tools(a).get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+        persistent = [tools(a).get_by_role("button", name=name, exact=True)
                       for name in ("New polygon", "Undo", "Redo", "Show overlay")]
         persistent_boxes = [button.bounding_box() for button in persistent]
         start_polygon, undo_box = persistent_boxes[:2]
-        assert undo_box["x"] - (start_polygon["x"] + start_polygon["width"]) <= 8
+        assert 0 <= undo_box["y"] - (start_polygon["y"] + start_polygon["height"]) <= 8
         help_button.press("Enter")
         expect(dialog).to_be_visible()
         assert a.locator("img").evaluate("(img) => img.style.transform") == panned_geometry["inline"]
@@ -469,7 +561,7 @@ def run():
         expect(help_button).to_be_focused()
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
         assert image_geometry(a) == panned_geometry
-        a.get_by_role("button", name="Commit polygon").click()
+        tools(a).get_by_role("button", name="Commit polygon").click()
         assert image_geometry(a) == panned_geometry
         expect(a.get_by_text("Use at least three points and a simple polygon.")).to_be_visible()
         a.locator(".viewport").press("Escape")
@@ -478,37 +570,43 @@ def run():
         a.get_by_role("button", name="Fit", exact=True).click()
 
         draw(a, [(6, 3), (16, 3), (16, 9), (6, 9)])
-        a.get_by_role("button", name="Commit polygon").click()
-        expect(a.get_by_text("480 nm²", exact=True)).to_be_visible()
+        tools(a).get_by_role("button", name="Commit polygon").click()
+        expect(inspection(a).get_by_text("480 nm²", exact=True)).to_be_visible()
         select(a, 1).click()
         a.locator(".viewport").scroll_into_view_if_needed()
         page.mouse.click(*image_point(a, 16, 6))
         expect(select(a, 2)).to_have_attribute("aria-pressed", "true")
+        expect(inspector.locator(".selection-measurement")).to_contain_text("Polygon 2")
         select(a, 1).click()
         expect(select(a, 1)).to_have_attribute("aria-pressed", "true")
         a.locator(".viewport").scroll_into_view_if_needed()
         page.mouse.move(*image_point(a, 14, 9))
         page.mouse.down()
         page.mouse.move(*image_point(a, 18, 9), steps=5)
-        expect(a.get_by_text("288 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("288 nm²", exact=True)).to_be_visible()
         page.mouse.up()
         a.locator(".viewport").press("Control+z")
-        expect(a.get_by_text("480 nm²", exact=True)).to_be_visible()
-        a.get_by_role("button", name="Redo", exact=True).click()
-        expect(a.get_by_text("288 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("480 nm²", exact=True)).to_be_visible()
+        tools(a).get_by_role("button", name="Redo", exact=True).click()
+        expect(inspection(a).get_by_text("288 nm²", exact=True)).to_be_visible()
         vertex = a.get_by_role("button", name="Vertex 3", exact=True)
         vertex.press("ArrowLeft")
-        expect(a.get_by_text("276 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("276 nm²", exact=True)).to_be_visible()
         a.locator(".viewport").scroll_into_view_if_needed()
         page.mouse.move(*image_point(a, 17, 9))
         page.mouse.down()
         page.mouse.move(*image_point(a, 2, 3), steps=5)
         page.mouse.up()
         expect(a.get_by_text("Use at least three points and a simple polygon.")).to_be_visible()
-        expect(a.get_by_text("276 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("276 nm²", exact=True)).to_be_visible()
 
         viewport = a.locator(".viewport")
-        viewport.press("ArrowUp")
+        viewport.focus()
+        # Place vertex 3 two source pixels below the keyboard clipping threshold.
+        view_top = viewport.bounding_box()["y"]
+        handle = vertex.bounding_box()
+        scale = image_geometry(a)["height"] / 120
+        assert wheel(viewport, dy=handle["y"] + handle["height"] / 2 - (view_top + 8 + 2 * scale))
         clipped_vertex = a.locator('.vertex[data-vertex="0"]')
         assert clipped_vertex.bounding_box()["y"] < viewport.bounding_box()["y"]
         page.keyboard.press("Tab")
@@ -537,15 +635,15 @@ def run():
         expect(hidden).to_have_attribute("cx", "17")
         viewport.press("0")
 
-        first_row = a.get_by_role("group", name="Polygon 1", exact=True)
+        first_row = inspection(a).get_by_role("group", name="Polygon 1", exact=True)
         first_row.get_by_role("button", name="Exclude").click()
         expect(first_row.get_by_role("button", name="Exclude")).to_have_attribute("aria-pressed", "true")
-        expect(a.get_by_text("240 nm²", exact=True)).to_have_count(2)
+        expect(inspection(a).get_by_text("240 nm²", exact=True)).to_have_count(2)
         first_row.get_by_role("button", name="Delete").click()
         expect(select(a, 1)).to_have_count(0)
-        a.get_by_role("button", name="Undo", exact=True).click()
+        tools(a).get_by_role("button", name="Undo", exact=True).click()
         expect(first_row.get_by_role("button", name="Exclude")).to_have_attribute("aria-pressed", "true")
-        overlay_button = a.get_by_role("button", name="Show overlay")
+        overlay_button = tools(a).get_by_role("button", name="Show overlay")
         overlay_button.click()
         expect(a.locator(".polygon-overlay")).to_have_count(0)
         expect(select(a, 1)).to_be_visible()
@@ -553,10 +651,10 @@ def run():
         expect(a.locator(".polygon-overlay")).to_be_visible()
 
         draw(a, [(8, 4), (12, 4), (8, 8)])
-        a.get_by_role("button", name="Commit polygon").click()
-        third_row = a.get_by_role("group", name="Polygon 3", exact=True)
+        tools(a).get_by_role("button", name="Commit polygon").click()
+        third_row = inspection(a).get_by_role("group", name="Polygon 3", exact=True)
         expect(third_row.get_by_text("10 pixels", exact=True)).to_be_visible()
-        expect(a.get_by_text("280 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("280 nm²", exact=True)).to_be_visible()
         a.get_by_role("button", name="Zoom in").click()
         overlay_button.click()
 
@@ -577,21 +675,21 @@ def run():
             HTMLCanvasElement.prototype.toBlob = callback => callback(null);
         }""")
         mask_a3.click()
-        expect(a.get_by_role("alert")).to_contain_text("Could not prepare the download.")
+        expect(inspection(a).get_by_role("alert")).to_contain_text("Could not prepare the download.")
         page.evaluate("""() => {
             HTMLCanvasElement.prototype.toBlob = window.originalToBlob;
             delete window.originalToBlob;
         }""")
         mask_name = r"microseg-A-polygon-3-mask-[a-f0-9-]+\.png"
         first_mask, body = download(mask_a3, mask_name)
-        expect(a.get_by_role("alert")).to_have_count(0)
+        expect(inspection(a).get_by_role("alert")).to_have_count(0)
         assert_mask(body, 160, 120, lambda x, y: x >= 8 and y >= 4 and x + y <= 15)
         second_mask, _ = download(mask_a3, mask_name)
         assert first_mask != second_mask
         mask_a1 = first_row.get_by_role("button", name="Download mask PNG for Polygon 1", exact=True)
         _, body = download(mask_a1, r"microseg-A-polygon-1-mask-[a-f0-9-]+\.png")
         assert_mask(body, 160, 120, lambda x, y: 3 <= y < 9 and 4 <= x and x + 0.5 <= 14 + (y - 2.5) / 2)
-        mask_a2 = a.get_by_role("button", name="Download mask PNG for Polygon 2", exact=True)
+        mask_a2 = inspection(a).get_by_role("button", name="Download mask PNG for Polygon 2", exact=True)
         _, body = download(mask_a2, r"microseg-A-polygon-2-mask-[a-f0-9-]+\.png")
         assert_mask(body, 160, 120, lambda x, y: 6 <= x < 16 and 3 <= y < 9)
 
@@ -610,6 +708,9 @@ def run():
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         page.get_by_role("button", name="Field B").click()
         expect(b).to_have_attribute("data-active", "true")
+        expect(inspector).to_have_count(1)
+        expect(inspection(a)).to_have_count(0)
+        expect(inspection(b)).to_be_visible()
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         expect(b.get_by_role("img")).to_be_visible()
         assert b.locator(".filename").evaluate("node => node.scrollWidth > node.clientWidth")
@@ -620,18 +721,17 @@ def run():
             return [getComputedStyle(badge).backgroundColor,
                 getComputedStyle(pane, '::after').borderTopColor, getComputedStyle(pane).getPropertyValue('--focus').trim()];
         }""")
-        assert active_colors[0] == active_colors[1] == "rgb(90, 197, 175)"
+        assert active_colors[0] == active_colors[1] == "rgb(138, 183, 255)"
         assert active_colors[2] == "#a8c8ff"
         draw(a, [(64, 43)])
         assert (image_geometry(a), image_geometry(b)) == split_geometry
-        details = a.locator(".pane-details")
+        details = inspector.locator(".inspector-content")
         warning = a.get_by_role("alert").filter(has_text="Use at least three points and a simple polygon.")
         def scroll_details_to_bottom():
-            details.hover()
-            bottom = details.evaluate("node => node.scrollHeight - node.clientHeight")
-            assert bottom > 0
-            page.mouse.wheel(0, bottom)
-            expect(details).to_have_js_property("scrollTop", bottom)
+            assert details.evaluate("""node => {
+                node.scrollTop = node.scrollHeight;
+                return node.scrollTop > 0 && node.scrollTop === node.scrollHeight - node.clientHeight;
+            }""")
 
         def in_details_scrollport(message):
             return message.evaluate("""node => {
@@ -644,22 +744,21 @@ def run():
                     rect.left >= left && rect.right <= left + port.clientWidth;
             }""")
 
-        scrollport_results = []
         for _ in range(2):
             scroll_details_to_bottom()
             client_rects = (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box())
-            a.get_by_role("button", name="Commit polygon").click()
-            scrollport_results.append(in_details_scrollport(warning))
+            tools(a).get_by_role("button", name="Commit polygon").click()
+            assert in_details_scrollport(warning)
             assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
             assert (image_geometry(a), image_geometry(b)) == split_geometry
-        a.get_by_role("button", name="Cancel", exact=True).click()
+        tools(a).get_by_role("button", name="Cancel", exact=True).click()
         assert (image_geometry(a), image_geometry(b)) == split_geometry
         page.get_by_role("button", name="Field B").click()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
         expect(select(b, 1)).to_have_count(0)
-        calibration_b = b.get_by_role("textbox", name="Calibration (nm/px)")
+        calibration_b = inspection(b).get_by_role("textbox", name="Calibration (nm/px)")
         expect(calibration_b).to_have_value("")
-        b.get_by_role("button", name="New polygon").click()
+        tools(b).get_by_role("button", name="New polygon").click()
         keyboard = b.locator(".viewport")
         keyboard.press("Space")
         draft_points = b.locator(".polygon-draft polyline")
@@ -676,7 +775,6 @@ def run():
             expect(keyboard).to_have_attribute("data-drawing", "true")
             expect(draft_points).to_have_attribute("points", first_point)
             assert (image_geometry(a), image_geometry(b)) == narrow_geometry
-        assert scrollport_results == [True, True]
         keyboard.press("Shift+ArrowRight")
         keyboard.press("Space")
         for _ in range(6):
@@ -686,11 +784,11 @@ def run():
         keyboard.press("Space")
         keyboard.press("Enter")
         calibration_b.fill("3")
-        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
-        _, body = download(b.get_by_role("button", name="Download CSV", exact=True),
+        expect(inspection(b).get_by_text("540 nm²", exact=True)).to_have_count(2)
+        _, body = download(inspection(b).get_by_role("button", name="Download CSV", exact=True),
                            r"microseg-B-polygons-[a-f0-9-]+\.csv")
         assert body == header + b"1,1,60,px^2,540,nm^2,3\r\n"
-        _, body = download(b.get_by_role("button", name="Download mask PNG for Polygon 1", exact=True),
+        _, body = download(inspection(b).get_by_role("button", name="Download mask PNG for Polygon 1", exact=True),
                            r"microseg-B-polygon-1-mask-[a-f0-9-]+\.png")
         assert_mask(body, 96, 144, lambda x, y: 48 <= x < 58 and 72 <= y < 78)
         b.get_by_role("button", name="Zoom in").click()
@@ -699,18 +797,40 @@ def run():
         b_zoomed_geometry = image_geometry(b)
         choose(b.get_by_role("button", name="Open another image"), "invalid.tif", b"invalid")
         expect(page.get_by_role("alert")).to_contain_text("Synthetic decode failure")
-        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
-        expect(b.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
+        expect(inspection(b).get_by_text("540 nm²", exact=True)).to_have_count(2)
+        expect(tools(b).get_by_role("button", name="Undo", exact=True)).to_be_enabled()
         assert image_geometry(b) == b_zoomed_geometry
         expect(b.locator(".zoom-value")).to_have_text("125%")
         page.get_by_role("button", name="Field A", exact=True).press("Enter")
+        b_polygon = b.locator(".polygon-line")
+        b.get_by_role("button", name="Load edits").focus()
+        page.keyboard.press("Tab")
+        expect(b_viewport).to_be_focused()
+        page.keyboard.press("Control+z")
+        expect(b_polygon).to_have_count(1)
+        expect(a).to_have_attribute("data-active", "true")
         b_save = b.get_by_role("button", name="Save edits")
         b_load = b.get_by_role("button", name="Load edits")
         _, b_sidecar = download(b_save, r"microseg-session-v1-[a-f0-9-]+\.json")
         assert json.loads(b_sidecar)["image"]["sha256"] == hashlib.sha256(source_b).hexdigest()
+        activate_field("B")
+        tools(b).get_by_role("button", name="New polygon").click()
+        b_viewport.scroll_into_view_if_needed()
+        feedback = b.get_by_text("Session download requested.", exact=True)
+        feedback_box = feedback.bounding_box()
+        image_box = b.get_by_role("img").bounding_box()
+        x = image_box["x"] + image_box["width"] / 2
+        y = feedback_box["y"] + feedback_box["height"] / 2
+        assert image_box["y"] < y < image_box["y"] + image_box["height"]
+        before_click = image_geometry(b)
+        page.mouse.click(x, y)
+        expect(b.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(1)
+        assert image_geometry(b) == before_click
+        tools(b).get_by_role("button", name="Cancel", exact=True).click()
+        activate_field("A")
         expect(a).to_have_attribute("data-active", "true")
         draw(a, [(64, 43)])
-        a.get_by_role("button", name="Commit polygon").click()
+        tools(a).get_by_role("button", name="Commit polygon").click()
         foreign_warning = a.get_by_role("alert").filter(has_text="different original image")
         # Match A's dimensions while keeping B's different original hash.
         foreign_session = json.loads(b_sidecar)
@@ -730,14 +850,16 @@ def run():
             assert (a.get_by_role("img").bounding_box(), b.get_by_role("img").bounding_box()) == client_rects
             assert (image_geometry(a), image_geometry(b)) == file_geometry
         details.evaluate("node => { node.scrollTop = 20; }")
-        expect(details).to_have_js_property("scrollTop", 20)
+        details_scroll = details.evaluate("node => node.scrollTop")
+        assert details_scroll > 0
         a.locator(".viewport").press("ArrowRight")
         expect(warning).to_be_attached()
-        expect(details).to_have_js_property("scrollTop", 20)
-        a.get_by_role("button", name="Cancel", exact=True).click()
+        expect(details).to_have_js_property("scrollTop", details_scroll)
+        tools(a).get_by_role("button", name="Cancel", exact=True).click()
         expect(calibration_a).to_have_value("2")
+        activate_field("B")
         expect(calibration_b).to_have_value("3")
-        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
+        expect(inspection(b).get_by_text("540 nm²", exact=True)).to_have_count(2)
         with page.expect_file_chooser() as chooser:
             b_load.click()
         chooser.value.element.dispatch_event("cancel")
@@ -756,12 +878,13 @@ def run():
         page.once("dialog", accept_b_load)
         release_digest()
         expect(b.get_by_role("status")).to_have_text("Session loaded.")
+        expect(a).to_have_attribute("data-active", "true")
+        expect(calibration_a).to_have_value("2")
+        activate_field("B")
         assert load_prompts == [
             f"Field B ({long_name})\n\nDiscard unsaved edits and any polygon draft and load this session?"
         ]
-        expect(b.get_by_text("540 nm²", exact=True)).to_have_count(2)
-        expect(a).to_have_attribute("data-active", "true")
-        expect(calibration_a).to_have_value("2")
+        expect(inspection(b).get_by_text("540 nm²", exact=True)).to_have_count(2)
         # Make B dirty again while leaving A selected for the file action.
         calibration_b.fill("4")
         page.get_by_role("button", name="Field A", exact=True).press("Enter")
@@ -798,9 +921,12 @@ def run():
         page.get_by_role("button", name="EN", exact=True).click()
         expect(b.get_by_role("img")).to_have_js_property("naturalWidth", 160)
         expect(b.locator(".zoom-value")).to_have_text("100%")
+        expect(a).to_have_attribute("data-active", "true")
+        activate_field("B")
         expect(select(b, 1)).to_have_count(0)
         expect(calibration_b).to_have_value("")
-        expect(b.get_by_role("button", name="Undo", exact=True)).to_be_disabled()
+        expect(tools(b).get_by_role("button", name="Undo", exact=True)).to_be_disabled()
+        activate_field("A")
         expect(calibration_a).to_have_value("2")
         expect(select(a, 2)).to_be_visible()
         expect(a).to_have_attribute("data-active", "true")
@@ -829,12 +955,13 @@ def run():
         assert_tooltip("別の画像を開く")
         page.get_by_role("button", name="ライトモードに切り替え").click()
         expect(page.get_by_role("button", name="ダークモードに切り替え")).to_be_visible()
-        expect(japanese_b.get_by_role("button", name="ポリゴンを追加")).to_be_visible()
-        expect(japanese_b.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_disabled()
+        expect(tools("B").get_by_role("button", name="ポリゴンを追加")).to_be_visible()
+        expect(inspection("B").get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_disabled()
         japanese_a = page.get_by_role("region", name="視野 A", exact=True)
         expect(japanese_a.locator(".pane-badge")).to_have_text("A")
-        expect(japanese_a.get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
-        expect(japanese_a.get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
+        page.get_by_role("button", name="視野 A", exact=True).click()
+        expect(inspection("A").get_by_role("button", name="CSV をダウンロード", exact=True)).to_be_enabled()
+        expect(inspection("A").get_by_role("button", name="ポリゴン 3 のマスク PNG をダウンロード", exact=True)).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 390
         save_ja = japanese_b.get_by_role("button", name="編集内容を保存", exact=True)
         load_ja = japanese_b.get_by_role("button", name="編集内容を読み込む", exact=True)
@@ -918,9 +1045,9 @@ def run():
         expect(select(a, 1)).to_have_attribute("aria-pressed", "true")
         expect(first_row.get_by_role("button", name="Exclude")).to_have_attribute("aria-pressed", "true")
         expect(a.locator(".polygon-line").first).to_have_attribute("points", "4,3 14,3 17,9 4,9")
-        expect(a.get_by_text("280 nm²", exact=True)).to_be_visible()
+        expect(inspection(a).get_by_text("280 nm²", exact=True)).to_be_visible()
         expect(select(a, 3)).to_be_visible()
-        expect(a.get_by_role("button", name="Undo", exact=True)).to_be_disabled()
+        expect(tools(a).get_by_role("button", name="Undo", exact=True)).to_be_disabled()
 
         draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(4)
@@ -938,7 +1065,7 @@ def run():
         expect(page.get_by_role("status")).to_have_text("Session loaded.")
         expect(a.locator(".polygon-draft")).to_have_count(0)
         draw(a, [(24, 23), (34, 23), (34, 29), (24, 29)])
-        a.get_by_role("button", name="Commit polygon").click()
+        tools(a).get_by_role("button", name="Commit polygon").click()
         expect(select(a, 4)).to_have_attribute("aria-pressed", "true")
 
         conflict = page.get_by_text("The image or edits changed. The session operation was canceled.", exact=True)
@@ -991,7 +1118,7 @@ def run():
         expect(page.get_by_text("Image replacement canceled.", exact=True)).to_be_visible()
         expect(a.get_by_role("img")).to_have_attribute("alt", "renamed-original.png")
         expect(a.locator(".polygon-draft circle:not(.draw-cursor)")).to_have_count(3)
-        a.get_by_role("button", name="Cancel", exact=True).click()
+        tools(a).get_by_role("button", name="Cancel", exact=True).click()
 
         hold_digest()
         load_json(sidecar)
@@ -1012,6 +1139,40 @@ def run():
             source_a, source_b, b"invalid", b"invalid", source_a,
             source_a, same_size, source_a, same_size, same_size, same_size,
         ]
+        # Picking an outline activates its pane and selects the particle in one click.
+        page.get_by_role("button", name="Field comparison").click()
+        choose(b.get_by_role("button", name="Open image"), "outline-selection.png", same_size)
+        expect(b.get_by_role("img")).to_have_js_property("naturalWidth", 160)
+        activate_field("B")
+        b_viewport.press("0")
+        draw(b, [(20, 20), (30, 20), (30, 26), (20, 26)])
+        b_viewport.press("Enter")
+        draw(b, [(40, 40), (50, 40), (50, 50), (40, 50)])
+        b_viewport.press("Enter")
+        selection = inspector.locator(".selection-measurement")
+        expect(selection).to_contain_text("Polygon 2")
+        outlines = b.locator(".polygon-line").evaluate_all("nodes => nodes.map(node => node.getAttribute('points'))")
+        activate_field("A")
+        page.mouse.click(*image_point(b, 25, 20))
+        expect(b).to_have_attribute("data-active", "true")
+        expect(select(b, 1)).to_have_attribute("aria-pressed", "true")
+        expect(selection).to_contain_text("60 px²")
+
+        focus_toggle.click()
+        activate_field("A")
+        page.mouse.click(*image_point(b, 45, 40))
+        expect(b).to_have_attribute("data-active", "true")
+        focus_toggle.click()
+        expect(select(b, 1)).to_have_attribute("aria-pressed", "true")
+
+        inspector_toggle.click()
+        activate_field("A")
+        page.mouse.click(*image_point(b, 45, 40))
+        expect(b).to_have_attribute("data-active", "true")
+        inspector_toggle.click()
+        expect(select(b, 2)).to_have_attribute("aria-pressed", "true")
+        expect(selection).to_contain_text("100 px²")
+        assert b.locator(".polygon-line").evaluate_all("nodes => nodes.map(node => node.getAttribute('points'))") == outlines
         assert not errors, errors
         browser.close()
     print("Viewer browser smoke passed")

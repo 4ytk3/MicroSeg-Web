@@ -28,18 +28,18 @@ type ButtonProps = {
   accessibleName?: string;
   disabled: boolean;
   text: typeof labels.en;
-  run: (button: HTMLButtonElement) => void | Promise<void>;
+  run: () => void | Promise<void>;
 };
 
 function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<'size' | 'error' | null>(null);
 
-  async function start(button: HTMLButtonElement) {
+  async function start() {
     setError(null);
     setBusy(true);
     try {
-      await run(button);
+      await run();
     } catch (failure) {
       setError(failure instanceof MaskSizeError ? 'size' : 'error');
     } finally {
@@ -49,7 +49,7 @@ function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProp
 
   return <div className="polygon-export-control">
     <button type="button" aria-label={accessibleName} aria-busy={busy} disabled={disabled || busy}
-      onClick={event => void start(event.currentTarget)}>{label}</button>
+      onClick={() => void start()}>{label}</button>
     {error && <span className="polygon-export-error" role="alert">{text[error]}</span>}
   </div>;
 }
@@ -65,17 +65,16 @@ export function PolygonCsvExport({ field, lang, disabled, polygons, scale }: Exp
   }} />;
 }
 
-export function PolygonMaskExport({ field, lang, disabled, polygon, name }: ExportProps & {
+export function PolygonMaskExport({ field, lang, disabled, polygon, name, width, height }: ExportProps & {
   polygon: Annotation;
   name: string;
+  width: number;
+  height: number;
 }) {
   const text = labels[lang === 'ja' ? 'ja' : 'en'];
   return <ExportButton label={text.mask} accessibleName={text.maskFor(name)} text={text} disabled={disabled}
-    run={async button => {
-      // The preview uses the source dimensions and is scoped to this field.
-      const image = button.closest('.pane')?.querySelector<HTMLImageElement>('.viewport > img');
-      if (!image?.naturalWidth || !image.naturalHeight) throw new Error('Source dimensions unavailable');
-      const mask = await polygonMask(polygon, image.naturalWidth, image.naturalHeight);
+    run={async () => {
+      const mask = await polygonMask(polygon, width, height);
       downloadPolygonFile(mask, field, polygon.id);
     }} />;
 }

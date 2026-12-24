@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
@@ -21,6 +22,11 @@ export type FileFeedback = {
 type Props = {
   id: 'A' | 'B';
   active: boolean;
+  rail: HTMLDivElement | null;
+  inspector: HTMLDivElement | null;
+  outlineSelectionEnabled: boolean;
+  inspectorVisible: boolean;
+  revealInspector: () => void;
   compare: boolean;
   duplicateName: boolean;
   image?: Preview;
@@ -69,7 +75,7 @@ function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, compare, duplicateName, image, view, editor, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -90,6 +96,9 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
   const [polygonWarning, setPolygonWarning] = useState<{ key: 'polygonError' | 'geometrySessionLimit' } | null>(null);
   const scale = image ? fitScale(size.width, size.height, image.width, image.height) : 0;
   const draft = editor.draft;
+  const editingEnabled = active && outlineSelectionEnabled;
+  const canUseMaskTools = editingEnabled && inspectorVisible && !suggestionDisabled;
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item);
   const selected = polygons.find(polygon => polygon.id === editor.selected);
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
@@ -123,6 +132,13 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
   });
 
   useLayoutEffect(() => finishVertexOnUnmount.current, []);
+
+  useLayoutEffect(() => {
+    if (!editingEnabled || (!canUseMaskTools && tools.tool)) {
+      spaceEdit.current = false;
+      interruptGeometry();
+    }
+  }, [editingEnabled, canUseMaskTools, tools.tool]);
 
   useLayoutEffect(() => {
     if (polygonWarning && details.current) details.current.scrollTop = 0;
@@ -346,7 +362,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     event.currentTarget.focus({ preventScroll: true });
     setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
-    if (tools.tool && !suggestionDisabled) {
+    if (tools.tool && canUseMaskTools) {
       const point = sourcePoint(event.clientX, event.clientY, rect);
       if (point.x >= 0 && point.x < image!.width && point.y >= 0 && point.y < image!.height
         && tools.start(event.pointerId, point, pixelPoint(point))) {
@@ -356,7 +372,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       return;
     }
     const target = event.target as Element;
-    const vertex = target.getAttribute('data-vertex');
+    const vertex = editingEnabled ? target.getAttribute('data-vertex') : null;
     const outline = target.getAttribute('data-outline');
     event.currentTarget.setPointerCapture(event.pointerId);
     if (selected && vertex !== null) {
@@ -367,7 +383,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       drag.current = { kind: 'vertex', pointer: event.pointerId, polygon: selected, index,
         offsetX: point.x - selected.points[index].x, offsetY: point.y - selected.points[index].y };
     } else {
-      if (draft) captured.current = { pointer: event.pointerId, rect };
+      if (editingEnabled && draft) captured.current = { pointer: event.pointerId, rect };
       drag.current = { kind: 'pan', pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
         outline: outline === null ? null : Number(outline), temporary: false };
     }
@@ -414,6 +430,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
       return;
     }
     if (previous.temporary || previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 3) return;
+    if (!editingEnabled) return;
     if (previous.outline !== null) changeEditor(old => ({ ...old, selected: previous.outline }));
     else if (draft && point) {
       const { x, y } = point;
@@ -455,26 +472,26 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
     if (isSpace(event)) {
       // Defer the keyboard edit until release, when we know whether Space panned.
-      if (!event.repeat) spaceEdit.current = !drag.current && !tools.gesture.current;
+      if (!event.repeat) spaceEdit.current = editingEnabled && !drag.current && !tools.gesture.current;
       event.preventDefault();
       return;
     }
     const delta = arrows[event.key];
     const step = event.shiftKey ? 10 : 1;
     if (captured.current && event.key === 'Escape') interruptGeometry();
-    else if (event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
-    else if (tools.tool && tools.cursor && delta) {
+    else if (canUseMaskTools && event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
+    else if (canUseMaskTools && tools.tool && tools.cursor && delta) {
       if (!tools.gesture.current) {
         const point = pixelPoint({ x: tools.cursor.x + delta[0] * step, y: tools.cursor.y + delta[1] * step });
         tools.setCursor(point);
         revealPixel(point);
       }
-    } else if (draft && event.key === 'Enter') commit();
-    else if (draft && event.key === 'Escape') cancel();
-    else if (draft && event.key === 'Backspace') {
+    } else if (editingEnabled && draft && event.key === 'Enter') commit();
+    else if (editingEnabled && draft && event.key === 'Escape') cancel();
+    else if (editingEnabled && draft && event.key === 'Backspace') {
       setPolygonWarning(null);
       changeEditor(old => old.draft ? { ...old, draft: old.draft.slice(0, -1) } : old);
-    } else if (draft && delta) {
+    } else if (editingEnabled && draft && delta) {
       const point = cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2);
       setCursor(boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step));
     } else if (delta) {
@@ -491,20 +508,20 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
     if (!isSpace(event)) return;
     const edit = spaceEdit.current;
     spaceEdit.current = false;
-    if (!edit || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!editingEnabled || !edit || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    if (tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
+    if (canUseMaskTools && tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
     else if (draft) addPoint(cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2));
   }
 
   function history(redo: boolean) {
-    if (tools.gesture.current) return;
+    if (!editingEnabled || tools.gesture.current) return;
     setPolygonWarning(null);
     changeEditor(old => stepHistory(old, redo));
   }
 
   function historyKey(event: KeyboardEvent<HTMLElement>) {
-    if ((event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) || drag.current || tools.gesture.current || draft || event.altKey
+    if (!editingEnabled || (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) || drag.current || tools.gesture.current || draft || event.altKey
       || (!event.ctrlKey && !event.metaKey)) return;
     const key = event.key.toLowerCase();
     if (key !== 'z' && key !== 'y') return;
@@ -534,8 +551,8 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
           </div>
         </>}
       </div>
-      <div className="editor-tools polygon-tools" role={image ? "group" : undefined} aria-label={image ? t.polygons : undefined}>
-        {image && <>
+      {image && rail && createPortal(
+        <div className="polygon-tools" data-field={id}>
           <IconButton icon="polygon" label={t.newPolygon} aria-pressed={!!draft}
             disabled={!!draft || editor.nextId >= Number.MAX_SAFE_INTEGER} onClick={begin} />
           <IconButton icon="undo" label={t.undo} disabled={!!draft || !!tools.stroke || !editor.past.length}
@@ -544,13 +561,23 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
             onClick={() => history(true)} />
           <IconButton icon="overlay" label={t.overlay} disabled={!!draft} aria-pressed={editor.overlay}
             onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
+          <IconButton icon="suggest" label={t.suggestTools} aria-expanded={suggestionsOpen && inspectorVisible} aria-controls={`suggest-${id}`}
+            disabled={suggestionDisabled || !!draft || !maskSizeSupported(image.width, image.height)}
+            onClick={() => {
+              if (suggestionsOpen && inspectorVisible) {
+                tools.cancel();
+                setSuggestionsOpen(false);
+              } else {
+                revealInspector();
+                setSuggestionsOpen(true);
+              }
+            }} />
           <div className="draft-actions">{draft && <>
             <IconButton icon="commit" label={t.commit} onClick={commit} />
             <IconButton icon="cancel" label={t.cancel} onClick={cancel} />
           </>}</div>
-        </>}
-      </div>
-      <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={!!draft || !!tools.tool}
+        </div>, rail)}
+      <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={editingEnabled && (!!draft || (canUseMaskTools && !!tools.tool))}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
         aria-label={image ? `${t.field} ${id} · ${t.keyboard}` : undefined}
@@ -568,7 +595,7 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} tools={tools} />}
-            {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle}
+            {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
               {polygons.map(polygon => <g key={polygon.id}
@@ -576,20 +603,20 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
                 data-selected={polygon === selected && !draft} data-excluded={polygon.excluded}
                 data-invalid={preview?.id === polygon.id && preview.pixels === null}>
                 <polygon className="polygon-line" points={pointString(preview?.id === polygon.id ? preview.points : polygon.points)} />
-                {!draft && <polygon className="polygon-hit" data-outline={polygon.id} points={pointString(polygon.points)} />}
+                {outlineSelectionEnabled && !draft && <polygon className="polygon-hit" data-outline={polygon.id} points={pointString(polygon.points)} />}
               </g>)}
               {selected && !draft && !tools.tool && (preview?.points ?? selected.points).map((point, index) => {
                 const inView = vertexInView(point);
                 return <circle key={index} className="vertex" data-vertex={index}
                   cx={point.x} cy={point.y} r={vertexRadius / renderedScale}
-                  role="button" tabIndex={active && inView ? 0 : -1} aria-hidden={!inView || undefined}
+                  role="button" tabIndex={editingEnabled && inView ? 0 : -1} aria-hidden={!editingEnabled || !inView || undefined}
                   aria-label={`${t.vertex} ${index + 1}`}
                   aria-description={t.vertexKeys} onKeyDown={event => {
                     const delta = arrows[event.key];
                     if (!delta || event.ctrlKey || event.metaKey || event.altKey) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    if (!active || !inView || drag.current) return;
+                    if (!editingEnabled || !inView || drag.current) return;
                     const step = event.shiftKey ? 10 : 1;
                     const next = boundedPoint(point.x + delta[0] * step, point.y + delta[1] * step);
                     if (vertexInView(next)) applyVertex(selected, index, next);
@@ -604,9 +631,6 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
           </>
         ) : (
           <div className="empty">
-            <svg className="empty-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-              <path d="M4 11V4h7m10 0h7v7m0 10v7h-7m-10 0H4v-7M12 16h8m-4-4v8" />
-            </svg>
             <strong>{t.empty}</strong>
             <p>PNG, JPEG, TIFF</p>
             <button className={active ? 'primary' : 'secondary'} onClick={event => { event.stopPropagation(); open(); }}>{t.open}</button>
@@ -624,19 +648,27 @@ export function Pane({ id, active, compare, duplicateName, image, view, editor, 
           </div>
         </>}
       </div>
-      <div className="pane-details" ref={details}>
+      <div className="pane-details" ref={details} tabIndex={0}>
         {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
         {pending && <div className="pane-message" role="status">{t.loading}</div>}
         {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
         {notice && <div className={`pane-message${notice.error ? ' error' : ''}`}
           role={notice.error ? 'alert' : 'status'}>{t[notice.key]}</div>}
         {image && editor.nextId >= Number.MAX_SAFE_INTEGER && <p className="editor-error error">{t.polygonIdLimit}</p>}
-        {image && <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
-          supportsMasks={maskSizeSupported(image.width, image.height)}
-          focusImage={() => viewport.current?.focus({ preventScroll: true })} />}
-        {image && <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
-          polygons={visiblePolygons} change={changeEditor} />}
       </div>
+      {image && inspector && createPortal(
+        <div className="pane-inspection" data-field={id}>
+          <dl className="image-details">
+            <div><dt>{t.file}</dt><dd className="detail-name" title={image.file.name}>{image.file.name}</dd></div>
+            <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
+            <div><dt>{t.bytes}</dt><dd>{new Intl.NumberFormat(lang).format(image.file.size)} B</dd></div>
+          </dl>
+          <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
+            expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
+            focusImage={() => viewport.current?.focus({ preventScroll: true })} />
+          <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
+            polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor} />
+        </div>, inspector)}
     </section>
   );
 }
