@@ -6,15 +6,15 @@ import './polygonExports.css';
 
 const labels = {
   ja: {
-    csv: 'CSV をダウンロード',
-    mask: 'マスク PNG',
+    csv: '集計対象の CSV',
+    mask: '選択中のマスク PNG',
     maskFor: (name: string) => `${name} のマスク PNG をダウンロード`,
     error: 'ダウンロードを準備できませんでした。',
     size: 'マスク PNG は 1,600 万画素、各辺 16,384 px までです。',
   },
   en: {
-    csv: 'Download CSV',
-    mask: 'Mask PNG',
+    csv: 'Included objects CSV',
+    mask: 'Selected mask PNG',
     maskFor: (name: string) => `Download mask PNG for ${name}`,
     error: 'Could not prepare the download.',
     size: 'Mask PNGs are limited to 16 million pixels and 16,384 px per side.',
@@ -66,14 +66,15 @@ export function PolygonCsvExport({ field, lang, disabled, polygons, scale }: Exp
 }
 
 export function PolygonMaskExport({ field, lang, disabled, polygon, name, width, height }: ExportProps & {
-  polygon: Annotation;
-  name: string;
+  polygon?: Annotation;
+  name?: string;
   width: number;
   height: number;
 }) {
   const text = labels[lang === 'ja' ? 'ja' : 'en'];
-  return <ExportButton label={text.mask} accessibleName={text.maskFor(name)} text={text} disabled={disabled}
+  return <ExportButton label={text.mask} accessibleName={name ? text.maskFor(name) : undefined} text={text} disabled={disabled || !polygon}
     run={async () => {
+      if (!polygon) return;
       const mask = await polygonMask(polygon, width, height);
       downloadPolygonFile(mask, field, polygon.id);
     }} />;

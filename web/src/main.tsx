@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { copy } from './copy';
 import { Filmstrip } from './Filmstrip';
 import { IconButton } from './IconButton';
-import { isSpace, type HeldSpace, type WheelMode } from './navigation';
+import { hasOpenPopover, isSpace, type HeldSpace, type WheelMode } from './navigation';
 import { Pane, previewErrorText, type FileFeedback } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
@@ -27,6 +27,7 @@ type Notice = NonNullable<FileFeedback["notice"]>;
 type FieldState = FileFeedback & {
   image?: Preview;
   view: Transform;
+  hidden: ReadonlySet<number>;
   editor: EditorState;
   cleanEditor: EditorState;
   geometryEditing?: boolean;
@@ -39,7 +40,7 @@ type SessionRequest = { id: ImageId; field: Field; image: Preview; editor: Edito
 
 function emptyField(image?: Preview, notice?: Notice): FieldState {
   const editor = newEditor();
-  return { image, view: FIT, editor, cleanEditor: editor, sessionRevision: 0, replacementRevision: 0, notice };
+  return { image, view: FIT, hidden: new Set(), editor, cleanEditor: editor, sessionRevision: 0, replacementRevision: 0, notice };
 }
 
 function dirty({ editor, cleanEditor, geometryEditing }: FieldState) {
@@ -110,7 +111,7 @@ function App() {
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (!isSpace(event) || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-      heldSpace.current = { used: false };
+      heldSpace.current = hasOpenPopover() ? null : { used: false };
     }
     function clearSpace() { heldSpace.current = null; }
     function keyup(event: KeyboardEvent) {
@@ -293,7 +294,7 @@ function App() {
     delete sessions.current[request.id];
     setField(request.id, previous => ({
       ...previous, sessionBusy: false, notice,
-      ...(editor ? { editor, cleanEditor: editor, sessionRevision: previous.sessionRevision + 1 } : {}),
+      ...(editor ? { editor, hidden: new Set<number>(), cleanEditor: editor, sessionRevision: previous.sessionRevision + 1 } : {}),
     }));
   }
 
@@ -486,11 +487,15 @@ function App() {
             }} />
         </div>
         <div className="top-actions">
-          <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={theme === 'dark' ? t.light : t.dark}
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
-          <div className="segments" role="group" aria-label={t.language}>
-            <button lang="ja" aria-pressed={lang === 'ja'} onClick={() => { language.current = 'ja'; setLang('ja'); }}>JA</button>
-            <button lang="en" aria-pressed={lang === 'en'} onClick={() => { language.current = 'en'; setLang('en'); }}>EN</button>
+          <IconButton icon="settings" label={t.settings} popoverTarget="workspace-settings" />
+          <div id="workspace-settings" className="control-popover settings-popover" popover="auto" role="group" aria-label={t.settings}>
+            <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+              {theme === 'dark' ? t.light : t.dark}
+            </button>
+            <div className="segments" role="group" aria-label={t.language}>
+              <button lang="ja" aria-pressed={lang === 'ja'} onClick={() => { language.current = 'ja'; setLang('ja'); }}>JA</button>
+              <button lang="en" aria-pressed={lang === 'en'} onClick={() => { language.current = 'en'; setLang('en'); }}>EN</button>
+            </div>
           </div>
         </div>
         <div className="top-help">
@@ -577,13 +582,18 @@ function App() {
                 <Pane key={`${imageId}:${pane.image?.url}:${pane.sessionRevision}`} id={id} active={id === selected}
                   compare={layout === 'compare'} duplicateName={bothLoaded && state[panes.A].image?.file.name === state[panes.B].image?.file.name}
                   rail={id === selected ? rail : null}
-                  inspector={id === selected ? inspectorContent : null}
+                  inspector={id === selected && showInspector ? inspectorContent : null}
                   outlineSelectionEnabled={!focused}
                   inspectorVisible={showInspector}
                   revealInspector={() => setInspectorOpen(true)}
                   image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}:${showInspector}`}
                   suggestionDisabled={suggestionDisabled} currentSuggestion={currentSuggestion}
-                  view={pane.view} editor={pane.editor} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
+                  view={pane.view} editor={pane.editor} hidden={pane.hidden}
+                  toggleVisibility={annotation => changePane(previous => {
+                    const hidden = new Set(previous.hidden);
+                    if (!hidden.delete(annotation)) hidden.add(annotation);
+                    return { ...previous, hidden };
+                  })} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id, imageId)} load={() => chooseSession(id, imageId)}
                   fileBusy={!!pane.pending || !!pane.sessionBusy} fileFeedback={pane}
@@ -625,7 +635,7 @@ function App() {
             <div className="inspector-content" ref={setInspectorContent} />
           </aside>
         </div>
-        <footer><span>{image ? t.displayOnly : t.limits}</span></footer>
+        {!image && <footer>{t.limits}</footer>}
       </main>
     </div>
   );

@@ -4,9 +4,9 @@ import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import type { Copy } from './copy';
-import { isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
+import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
 import { PolygonMeasurements } from './PolygonMeasurements';
-import { editPolygons, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
+import { editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
@@ -14,7 +14,7 @@ import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
 import { useMaskTools } from './useMaskTools';
 
 export type FileFeedback = {
-  notice?: { key: keyof Copy; error?: boolean };
+  notice?: { key: Extract<keyof Copy, `session${string}` | `replacement${string}`>; error?: boolean };
   pending?: boolean;
   error?: unknown;
 };
@@ -36,6 +36,8 @@ type Props = {
   currentSuggestion: () => boolean;
   view: Transform;
   editor: EditorState;
+  hidden: ReadonlySet<number>;
+  toggleVisibility: (id: number) => void;
   t: Copy;
   lang: string;
   wheelMode: WheelMode;
@@ -75,7 +77,7 @@ export function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -99,10 +101,10 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const editingEnabled = active && outlineSelectionEnabled;
   const canUseMaskTools = editingEnabled && inspectorVisible && !suggestionDisabled;
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item);
+  const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item && !hidden.has(item.id));
   const selected = polygons.find(polygon => polygon.id === editor.selected);
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
-    editor, change: changeEditor, strokeActivity: geometryActivity });
+    editor, hidden, change: changeEditor, strokeActivity: geometryActivity });
   const renderedScale = scale * view.zoom;
   const imageStyle = image && {
     width: image.width * renderedScale, height: image.height * renderedScale,
@@ -469,7 +471,21 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   }
 
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
+    if (hasOpenPopover()) {
+      spaceEdit.current = false;
+      return;
+    }
     if (!scale || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Delete') {
+      const selected = editor.selected;
+      if (event.target !== event.currentTarget || document.activeElement !== event.currentTarget
+        || event.defaultPrevented || event.shiftKey || event.repeat || !editingEnabled || fileBusy
+        || draft || tools.tool || drag.current || tools.gesture.current || heldSpace.current
+        || !editor.overlay || selected === null || hidden.has(selected)) return;
+      event.preventDefault();
+      changeEditor(old => removeAnnotation(old, selected));
+      return;
+    }
     if (isSpace(event)) {
       // Defer the keyboard edit until release, when we know whether Space panned.
       if (!event.repeat) spaceEdit.current = editingEnabled && !drag.current && !tools.gesture.current;
@@ -508,7 +524,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     if (!isSpace(event)) return;
     const edit = spaceEdit.current;
     spaceEdit.current = false;
-    if (!editingEnabled || !edit || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!editingEnabled || !edit || hasOpenPopover() || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     if (canUseMaskTools && tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
     else if (draft) addPoint(cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2));
@@ -521,7 +537,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   }
 
   function historyKey(event: KeyboardEvent<HTMLElement>) {
-    if (!editingEnabled || (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) || drag.current || tools.gesture.current || draft || event.altKey
+    if (!editingEnabled || hasOpenPopover() || (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) || drag.current || tools.gesture.current || draft || event.altKey
       || (!event.ctrlKey && !event.metaKey)) return;
     const key = event.key.toLowerCase();
     if (key !== 'z' && key !== 'y') return;
@@ -530,6 +546,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   }
 
   const label = `${t.field} ${id}`;
+  const previewWarning = image?.bitDepth === 16 ? `preview-warning-${id}` : undefined;
+  const descriptions = [
+    previewWarning,
+    tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel' && `mask-help-${id}`,
+  ].filter(Boolean).join(' ');
   const identification = <span className="pane-identity-content" ref={identity}>
     {(!image || duplicateName || truncated) && <span className="pane-badge" aria-hidden="true">{id}</span>}
     {image && <span className="filename" title={image.file.name}><span ref={nameText}>{image.file.name}</span></span>}
@@ -581,8 +602,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
         aria-label={image ? `${t.field} ${id} · ${t.keyboard}` : undefined}
-        aria-describedby={tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel'
-          ? `mask-help-${id}` : undefined}
+        aria-describedby={descriptions || undefined}
         aria-description={draft ? t.drawing : tools.tool ? (tools.tool === 'addPixel' || tools.tool === 'removePixel' ? t.brushKeys : t.promptKeys) : undefined}
         onKeyDown={keydown} onKeyUp={keyup}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) spaceEdit.current = false; }}
@@ -594,7 +614,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <>
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
-              scale={renderedScale} editor={editor} tools={tools} />}
+              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
@@ -613,7 +633,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                   aria-label={`${t.vertex} ${index + 1}`}
                   aria-description={t.vertexKeys} onKeyDown={event => {
                     const delta = arrows[event.key];
-                    if (!delta || event.ctrlKey || event.metaKey || event.altKey) return;
+                    if (!delta || hasOpenPopover() || event.ctrlKey || event.metaKey || event.altKey) return;
                     event.preventDefault();
                     event.stopPropagation();
                     if (!editingEnabled || !inView || drag.current) return;
@@ -639,7 +659,19 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       </div>
       <div className="pane-foot">
         {image && <>
-          <span className="pane-info">{image.width} × {image.height} px</span>
+          <div className="pane-info" onClick={event => event.stopPropagation()}>
+            <IconButton icon="info" label={t.imageInfo} aria-describedby={previewWarning} popoverTarget={`image-info-${id}`} />
+            {previewWarning && <span className="preview-depth" title={t.preview16} aria-hidden="true">16 → 8 bit</span>}
+            <div id={`image-info-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.imageInfo}>
+              {previewWarning && <p id={previewWarning} className="preview-warning">{t.preview16}</p>}
+              <dl className="image-details">
+                <div><dt>{t.file}</dt><dd>{image.file.name}</dd></div>
+                <div><dt>{t.dimensions}</dt><dd>{image.width} × {image.height} px</dd></div>
+                <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
+                <div><dt>{t.bytes}</dt><dd>{new Intl.NumberFormat(lang).format(image.file.size)} B</dd></div>
+              </dl>
+            </div>
+          </div>
           <div className="view-tools">
             <IconButton icon="minus" label={t.zoomOut} onClick={() => zoom(0.8)} />
             <span className="zoom-value">{Math.round(view.zoom * 100)}%</span>
@@ -648,7 +680,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           </div>
         </>}
       </div>
-      <div className="pane-details" ref={details} tabIndex={0}>
+      <div className="pane-details" ref={details} tabIndex={polygonWarning || pending || error != null || notice ? 0 : undefined}>
         {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
         {pending && <div className="pane-message" role="status">{t.loading}</div>}
         {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
@@ -658,16 +690,15 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       </div>
       {image && inspector && createPortal(
         <div className="pane-inspection" data-field={id}>
-          <dl className="image-details">
-            <div><dt>{t.file}</dt><dd className="detail-name" title={image.file.name}>{image.file.name}</dd></div>
-            <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
-            <div><dt>{t.bytes}</dt><dd>{new Intl.NumberFormat(lang).format(image.file.size)} B</dd></div>
-          </dl>
           <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
             expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
-            polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor} />
+            polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
+            hidden={hidden} toggleVisibility={annotation => {
+              if (annotation === editor.selected) interruptGeometry();
+              toggleVisibility(annotation);
+            }} />
         </div>, inspector)}
     </section>
   );

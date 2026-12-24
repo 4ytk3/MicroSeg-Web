@@ -111,6 +111,21 @@ try {
   const inspection = pane => panePart(pane, '.pane-inspection');
   const rail = pane => panePart(pane, '.polygon-tools');
   const row = (pane, name) => inspection(pane).getByRole('group', { name, exact: true });
+  async function language(name) {
+    await page.locator('[popovertarget="workspace-settings"]').click();
+    await click(page, name);
+    await page.keyboard.press('Escape');
+  }
+  async function objectAction(pane, name, action) {
+    await click(row(pane, name), 'Actions for ' + name);
+    await click(row(pane, name), action);
+  }
+  async function exportCsv(pane) {
+    await click(inspection(pane), 'Export');
+    const result = await download(button(inspection(pane), 'Included objects CSV'));
+    await page.keyboard.press('Escape');
+    return result;
+  }
   const view = pane => pane.locator('.viewport');
   const calibration = pane => inspection(pane).getByRole('textbox', { name: 'Calibration (nm/px)' });
   async function choose(control, name, buffer, mimeType = 'image/png') {
@@ -137,7 +152,13 @@ try {
     return { name: file.suggestedFilename(), bytes: await readFile(await file.path()) };
   }
   async function assertPng(pane, name, predicate) {
-    const { bytes } = await download(button(row(pane, name), 'Download mask PNG for ' + name));
+    const selection = inspection(pane).locator('.object-select[aria-pressed="true"]');
+    const previousName = await selection.count() ? await selection.getAttribute('aria-label') : null;
+    if (name !== previousName) await click(row(pane, name), name);
+    await click(inspection(pane), 'Export');
+    const { bytes } = await download(button(inspection(pane), 'Download mask PNG for ' + name));
+    await page.keyboard.press('Escape');
+    if (previousName && name !== previousName) await click(row(pane, previousName), previousName);
     const actual = await page.evaluate(async bytes => {
       const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
       const canvas = document.createElement('canvas');
@@ -156,7 +177,7 @@ try {
     assert.deepEqual(actual, [width, height, expected]);
   }
 
-  await click(page, 'EN');
+  await language('EN');
   await choose(button(a, 'Open image'), 'synthetic-a.png', sourceA);
   await click(rail(a), 'Mask suggestions');
   await inspection(a).getByRole('combobox', { name: 'Model' }).selectOption('sam2.1');
@@ -208,7 +229,10 @@ try {
   await assertPng(a, 'Mask 2', second);
   // The masks share four source pixels and retain both measurements.
   await calibration(a).fill('2');
-  await inspection(a).getByText('160 nm²', { exact: true }).waitFor();
+  await inspection(a).getByRole('group', { name: 'Included total', exact: true })
+    .getByText('160 nm²', { exact: true }).waitFor();
+  await button(row(a, 'Mask 1'), 'Mask 1').getByText('96 nm²', { exact: true }).waitFor();
+  await button(row(a, 'Mask 2'), 'Mask 2').getByText('64 nm²', { exact: true }).waitFor();
   await click(row(a, 'Mask 1'), 'Mask 1');
   await click(inspection(a), 'Add pixels');
   const beforeMiddlePan = await a.getByRole('img').boundingBox();
@@ -289,8 +313,9 @@ try {
   await click(rail(a), 'Redo');
   await assertPng(a, 'Mask 1', edited);
   await click(inspection(a), 'Exit brush');
-  await click(row(a, 'Mask 2'), 'Exclude');
-  await inspection(a).getByText('104 nm²', { exact: true }).first().waitFor();
+  await objectAction(a, 'Mask 2', 'Exclude');
+  await inspection(a).getByRole('group', { name: 'Included total', exact: true })
+    .getByText('104 nm²', { exact: true }).waitFor();
 
   // The existing polygon keyboard workflow remains available alongside masks.
   await click(rail(a), 'New polygon');
@@ -303,21 +328,27 @@ try {
   await view(a).press('Space');
   await view(a).press('Enter');
   await assertPng(a, 'Polygon 3', (x, y) => x === 8 && y === 6);
-  const csv = (await download(button(inspection(a), 'Download CSV'))).bytes.toString();
+  const csv = (await exportCsv(a)).bytes.toString();
   assert.deepEqual(csv.split('\r\n').slice(1), ['1,1,26,px^2,104,nm^2,2', '1,3,1,px^2,4,nm^2,2', '']);
+  const eye = button(row(a, 'Mask 1'), 'Show Mask 1');
+  await eye.click();
+  assert.equal(await eye.getAttribute('aria-pressed'), 'false');
+  await assertPng(a, 'Mask 1', edited);
+  assert.equal((await exportCsv(a)).bytes.toString(), csv);
   const session = await download(button(a, 'Save edits'));
   assert.match(session.name, /^microseg-session-v2-/);
   const sidecar = JSON.parse(session.bytes);
   assert.deepEqual(sidecar.polygons.map(item => item.mask ?? item.points.length), [wire(edited), wire(second), 4]);
 
   await page.reload();
-  await click(page, 'EN');
+  await language('EN');
   await choose(button(a, 'Open image'), 'renamed-synthetic.png', sourceA);
   await choose(button(a, 'Load edits'), 'session.json', session.bytes, 'application/json');
   await a.getByText('Session loaded.', { exact: true }).waitFor();
   assert.equal(await calibration(a).inputValue(), '2');
-  assert.equal(await button(row(a, 'Mask 2'), 'Exclude').getAttribute('aria-pressed'), 'true');
-  assert.deepEqual((await download(button(inspection(a), 'Download CSV'))).bytes.toString(), csv);
+  assert.equal(await button(row(a, 'Mask 1'), 'Show Mask 1').getAttribute('aria-pressed'), 'true');
+  await row(a, 'Mask 2').getByText('Excluded', { exact: true }).waitFor();
+  assert.deepEqual((await exportCsv(a)).bytes.toString(), csv);
   await assertPng(a, 'Mask 1', edited);
   await assertPng(a, 'Mask 2', second);
 
@@ -452,7 +483,7 @@ try {
   await click(inspection(b), 'Get suggestions');
   await inspection(b).getByText('This session is at its save limit. Delete an annotation to accept another mask.').waitFor();
   assert.equal(await button(inspection(b), 'Accept candidate').isEnabled(), false);
-  await click(row(b, 'Mask 128'), 'Delete');
+  await objectAction(b, 'Mask 128', 'Delete');
   await click(inspection(b), 'Accept candidate');
   await row(b, 'Mask 129').waitFor();
   await page.setViewportSize({ width: 390, height: 750 });
@@ -496,9 +527,9 @@ try {
   const stillSavable = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(stillSavable.polygons.length, 128);
 
-  await click(page, 'JA');
+  await language('JA');
   await inspection(b).getByRole('button', { name: '画素を追加' }).waitFor();
-  await click(page, 'EN');
+  await language('EN');
   // One valid vertex nudge would push these two polygons over the work budget.
   workImage = await synthetic('#334455', 4000, 4000);
   await choose(button(b, 'Open another image'), 'work.png', workImage);
@@ -519,21 +550,23 @@ try {
 
   // Deleting the final mask switches back to v1; restore it with Undo, then
   // repeat the deletion and verify more than 128 polygon exclusion edits.
-  await click(row(b, 'Mask 1'), 'Delete');
+  await objectAction(b, 'Mask 1', 'Delete');
   const polygonSession = JSON.parse((await download(button(b, 'Save edits'))).bytes);
   assert.equal(polygonSession.version, 1);
   assert.deepEqual(polygonSession.polygons.map(item => item.id), [2, 3]);
   await click(rail(b), 'Undo');
   await row(b, 'Mask 1').waitFor();
   await click(rail(b), 'Redo');
-  const excludePolygon = button(row(b, 'Polygon 2'), 'Exclude');
+  await click(row(b, 'Polygon 2'), 'Actions for Polygon 2');
+  const excludePolygon = row(b, 'Polygon 2').getByRole('button', { name: 'Exclude', exact: true, includeHidden: true });
+  const excluded = row(b, 'Polygon 2').getByText('Excluded', { exact: true });
   await excludePolygon.evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
-  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
+  await excluded.waitFor();
   await button(rail(b), 'Undo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
-  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'false');
+  await excluded.waitFor({ state: 'hidden' });
   assert.equal(await row(b, 'Mask 1').count(), 0);
   await button(rail(b), 'Redo').evaluate(node => { for (let i = 0; i < 129; i++) node.click(); });
-  assert.equal(await excludePolygon.getAttribute('aria-pressed'), 'true');
+  await excluded.waitFor();
 
   // Benchmark actual pointer events against nine overlapping 16M-pixel masks.
   const dense = { width: 4000, height: 4000, data: Buffer.alloc(2_000_000, 255).toString('base64') };

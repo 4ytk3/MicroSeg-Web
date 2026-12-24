@@ -2,11 +2,13 @@ import { useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 
 const paths = {
-  sun: 'M8 1v2m0 10v2M1 8h2m10 0h2M3 3l1.4 1.4m7.2 7.2L13 13M3 13l1.4-1.4m7.2-7.2L13 3 M11.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
-  moon: 'M14 9.2A6 6 0 0 1 6.8 2 6 6 0 1 0 14 9.2Z',
+  settings: 'M2 4h5m3 0h4M7 2v4m-5 2h8m3 0h1m-4-2v4m-8 2h2m3 0h7m-10-2v4',
+  info: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 7v4m0-6v.1',
+  more: 'M4 8h.1m3.9 0h.1m3.9 0h.1',
+  hidden: 'M2 2l12 12M5 4.8C6 4.3 7 4 8 4c4 0 6.5 4 6.5 4a14 14 0 0 1-2 2.2M10 11.6c-.7.3-1.3.4-2 .4-4 0-6.5-4-6.5-4a14 14 0 0 1 2-2.2',
   inspector: 'M2 3h12v10H2zM10 3v10',
   focusMode: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
-  suggest: 'M8 1.5 9.7 6.3 14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7Z',
+  suggest: 'M2 11 4.5 3 11 2l3 9-6 3Z',
   single: 'M2 3h12v10H2z',
   split: 'M2 3h12v10H2zM8 3v10',
   filmstrip: 'M1.5 4h13v8h-13zM6 4v8m4-8v8',
@@ -62,7 +64,7 @@ export function IconButton({ icon, label, disabled, ...props }: Props) {
       onFocus={event => setAnchor(event.currentTarget.matches(':focus-visible') ? event.currentTarget : null)}
       onBlur={() => setAnchor(null)}
       onKeyDown={event => { if (event.key === 'Escape') setAnchor(null); }}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d={paths[icon]} /></svg>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d={paths[icon]} strokeDasharray={icon === 'suggest' ? '2 2' : undefined} /></svg>
     </button>
     {showTip && createPortal(<span ref={tip} className="icon-tooltip" aria-hidden="true">{label}</span>,
       anchor.closest('.app') ?? document.body)}

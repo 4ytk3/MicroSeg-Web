@@ -161,6 +161,10 @@ export function editPolygons(state: EditorState, polygons: Annotation[], selecte
   return boundHistory({ ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] }, state);
 }
 
+export function removeAnnotation(state: EditorState, id: number): EditorState {
+  return editPolygons(state, state.polygons.filter(item => item.id !== id), state.selected === id ? null : state.selected);
+}
+
 export function stepHistory(state: EditorState, redo: boolean): EditorState {
   const source = redo ? state.future : state.past;
   const next = source.at(-1);

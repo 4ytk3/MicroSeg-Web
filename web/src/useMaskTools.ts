@@ -15,12 +15,13 @@ function boxFrom(a: Point, b: Point): Box {
   return [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x) + 1, Math.max(a.y, b.y) + 1];
 }
 
-export function useMaskTools({ image, token, scope, current, editor, change, strokeActivity }: {
+export function useMaskTools({ image, token, scope, current, editor, hidden, change, strokeActivity }: {
   image?: Preview;
   token: string | null;
   scope: string;
   current: () => boolean;
   editor: EditorState;
+  hidden: ReadonlySet<number>;
   change: (update: (editor: EditorState) => EditorState) => void;
   strokeActivity: (active: boolean) => void;
 }) {
@@ -42,7 +43,7 @@ export function useMaskTools({ image, token, scope, current, editor, change, str
   const request = useRef<AbortController | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const selected = editor.polygons.find((item): item is MaskAnnotation =>
-    item.id === editor.selected && 'mask' in item);
+    item.id === editor.selected && !hidden.has(item.id) && 'mask' in item);
 
   const { polygons, nextId } = editor;
   const hasCandidates = candidates.length > 0;
