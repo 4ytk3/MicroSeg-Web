@@ -9,6 +9,7 @@ type Props = {
   style: CSSProperties;
   scale: number;
   editor: EditorState;
+  hidden: ReadonlySet<number>;
   tools: ReturnType<typeof useMaskTools>;
 };
 
@@ -20,14 +21,14 @@ const colors = {
   excluded: [185, 185, 185, 85],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, tools }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
   const { points, box, cursor, tool, candidates, candidate, show, stroke } = tools;
   const proposal = show ? candidates[candidate] : undefined;
   const brushing = tool === 'addPixel' || tool === 'removePixel';
-  const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item)) || (brushing && tools.selected));
+  const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item && !hidden.has(item.id))) || (brushing && tools.selected));
 
   useLayoutEffect(() => {
     const node = canvas.current;
@@ -49,13 +50,13 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, to
     if (overlay) {
       for (let i = polygons.length - 1; i >= 0; i--) {
         const item = polygons[i];
-        if ('mask' in item && item.id !== selected) {
+        if ('mask' in item && item.id !== selected && !hidden.has(item.id)) {
           layers.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
         }
       }
     }
     raster.current.renderer.render(layers);
-  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hasMasks]);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks]);
 
   return <>
     {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}

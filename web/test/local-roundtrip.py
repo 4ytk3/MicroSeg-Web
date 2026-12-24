@@ -135,7 +135,9 @@ async def viewer(browser, origin, launch_url):
         page.set_default_timeout(UI_TIMEOUT)
         response = await page.goto(launch_url)
         check(response and response.ok, "built viewer did not load")
+        await page.locator('[popovertarget="workspace-settings"]').click()
         await button(page, "EN").click()
+        await page.keyboard.press("Escape")
         yield page
     finally:
         await asyncio.wait_for(context.close(), 3)
@@ -162,6 +164,15 @@ async def open_image(page, origin, payload, depth, samples, control="Open image"
                 ctx.getImageData(img.naturalWidth - 1, 0, 1, 1).data[0]];
     }""")
     check(actual == samples, f"displayed {depth}-bit preview samples")
+    warning = field.get_by_text("16-bit source shown as an 8-bit preview.", exact=True)
+    if depth == "16":
+        await expect(field.get_by_text("16 → 8 bit", exact=True)).to_be_visible()
+        await expect(warning).to_be_hidden()
+    await button(field, "Image info").click()
+    if depth == "16":
+        await expect(warning).to_be_visible()
+    await expect(field.get_by_text(f"{depth} bit", exact=True)).to_be_visible()
+    await page.keyboard.press("Escape")
     return field
 
 
@@ -187,8 +198,10 @@ async def download(page, control, filename):
 
 async def csv_export(page, expected):
     inspection = page.locator('.pane-inspection[data-field="A"]')
-    body = await download(page, button(inspection, "Download CSV"),
+    await button(inspection, "Export").click()
+    body = await download(page, button(inspection, "Included objects CSV"),
                           r"microseg-A-polygons-[a-f0-9-]+\.csv")
+    await page.keyboard.press("Escape")
     check(body == CSV_HEADER + expected, "CSV rows, IDs, areas or units")
 
 
@@ -208,20 +221,30 @@ async def polygon_flow(browser, origin, launch_url, tiff):
         await expect(measurement.get_by_text("60 px²", exact=True)).to_be_visible()
         await inspection.get_by_role("textbox", name="Calibration (nm/px)").fill("2")
         await expect(measurement.get_by_text("240 nm²", exact=True)).to_be_visible()
+        await expect(measurement.get_by_text("60 pixels", exact=True)).to_be_visible()
         await rectangle(page, field, 36, 30, 44, 34)
-        exclude = button(inspection.get_by_role("group", name="Polygon 1", exact=True), "Exclude")
-        await exclude.click()
-        await expect(exclude).to_have_attribute("aria-pressed", "true")
+        await expect(button(inspection, "Polygon 1")).to_contain_text("240 nm²")
+        await expect(button(inspection, "Polygon 2")).to_contain_text("128 nm²")
+        total = inspection.get_by_role("group", name="Included total", exact=True)
+        await expect(total.get_by_text("368 nm²", exact=True)).to_be_visible()
+        first = inspection.get_by_role("group", name="Polygon 1", exact=True)
+        actions = button(first, "Actions for Polygon 1")
+        await actions.click()
+        await button(first, "Exclude").click()
+        await expect(first.get_by_text("Excluded", exact=True)).to_be_visible()
         await csv_export(page, CSV_SECOND)
         await button(page.locator('.polygon-tools[data-field="A"]'), "Undo").click()
-        await expect(exclude).to_have_attribute("aria-pressed", "false")
+        await expect(first.get_by_text("Excluded", exact=True)).to_be_hidden()
         await csv_export(page, CSV_FIRST + CSV_SECOND)
 
         for number, bounds, pixels in ((1, (12, 14, 22, 20), 60), (2, (36, 30, 44, 34), 32)):
+            await button(inspection, f"Polygon {number}").click()
+            await button(inspection, "Export").click()
             mask = await download(
                 page, button(inspection, f"Download mask PNG for Polygon {number}"),
                 rf"microseg-A-polygon-{number}-mask-[a-f0-9-]+\.png",
             )
+            await page.keyboard.press("Escape")
             with Image.open(BytesIO(mask), formats=["PNG"]) as image:
                 check(image.size == (WIDTH, HEIGHT), "mask dimensions")
                 rgba = image.convert("RGBA")
@@ -232,7 +255,8 @@ async def polygon_flow(browser, origin, launch_url, tiff):
                 check(count is not None and (pixels, (255, 255, 255, 255)) in count,
                       "mask foreground pixel count")
                 check(rgba.tobytes() == expected.tobytes(), "mask pixel placement or background")
-        await exclude.click()
+        await actions.click()
+        await button(first, "Exclude").click()
         return await save_edits(page, field)
 
 
@@ -246,9 +270,10 @@ async def restore_flow(browser, origin, launch_url, tiff, sidecar):
         inspection = page.locator('.pane-inspection[data-field="A"]')
         await expect(inspection.get_by_role("textbox", name="Calibration (nm/px)")).to_have_value("2")
         first = inspection.get_by_role("group", name="Polygon 1", exact=True)
-        await expect(button(first, "Exclude")).to_have_attribute("aria-pressed", "true")
+        await expect(first.get_by_text("Excluded", exact=True)).to_be_visible()
         await csv_export(page, CSV_SECOND)
-        await button(first, "Exclude").click()
+        await button(first, "Actions for Polygon 1").click()
+        await button(first, "Reinclude").click()
         await csv_export(page, CSV_FIRST + CSV_SECOND)
 
     async with viewer(browser, origin, launch_url) as page:

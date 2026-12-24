@@ -1,5 +1,7 @@
+import { useLayoutEffect, useRef } from 'react';
+import { IconButton } from './IconButton';
 import type { Copy } from './copy';
-import { editPolygons, parseCalibration, type EditorState, type Annotation } from './polygon';
+import { editPolygons, removeAnnotation, parseCalibration, type EditorState, type Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
 import { PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
 
@@ -11,10 +13,19 @@ type Props = {
   polygons: Annotation[];
   width: number;
   height: number;
+  hidden: ReadonlySet<number>;
+  toggleVisibility: (id: number) => void;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility }: Props) {
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const focusAfterDelete = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    focusAfterDelete.current?.focus();
+    focusAfterDelete.current = null;
+  }, [editor.polygons]);
+
   const calibration = parseCalibration(editor.calibration);
   const invalidCalibration = Number.isNaN(calibration);
   const number = new Intl.NumberFormat(lang, { maximumSignificantDigits: 10 });
@@ -27,21 +38,24 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
   const annotationName = (polygon: Annotation) => `${'mask' in polygon ? t.mask : t.polygon} ${count.format(polygon.id)}`;
 
   function area(pixels: number) {
-    if (calibration === null) return <span>{count.format(pixels)} px²</span>;
-    if (invalidCalibration) return <span>—</span>;
+    if (calibration === null) return `${count.format(pixels)} px²`;
+    if (invalidCalibration) return "—";
     const converted = calibratedArea(pixels, calibration);
     if (converted === null) {
-      return <span title={t.areaUnavailable}>{t.areaUnavailable}</span>;
+      return t.areaUnavailable;
     }
     const format = converted >= 1e9 || (converted > 0 && converted < 1e-4) ? scientific : number;
-    return <span>{format.format(converted)} nm²</span>;
+    return `${format.format(converted)} nm²`;
   }
 
   return (
     <div className="measurements">
       {selected && <div className="selection-measurement">
         <span>{annotationName(selected)} · {t.area}</span>
-        <strong>{area(selected.pixels)}</strong>
+        <div className="measure-values">
+          <strong>{area(selected.pixels)}</strong>
+          {calibration !== null && <span>{count.format(selected.pixels)} {t.pixels}</span>}
+        </div>
       </div>}
       <div className="measurement-summary">
         <label className="calibration">
@@ -54,41 +68,61 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
               change(old => ({ ...old, calibration }));
             }} />
         </label>
-        <div className="measure-values">
-          <span>{t.included} {count.format(included.length)}/{count.format(polygons.length)}</span>
+        <div className="measure-values" role="group" aria-label={t.includedTotal}>
+          <strong>{t.includedTotal}</strong>
+          <span>{count.format(included.length)}/{count.format(polygons.length)}</span>
           <span>{count.format(total)} {t.pixels}</span>
-          <span>{t.area} {area(total)}</span>
+          {calibration !== null && <span>{area(total)}</span>}
         </div>
-        <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
-          polygons={editor.polygons} scale={calibration} />
         {invalidCalibration && <span id={`calibration-error-${id}`} className="error">{t.calibrationError}</span>}
       </div>
       {polygons.length > 0 && <ul className="polygon-list" aria-label={polygons.some(item => 'mask' in item) ? t.annotations : t.polygons}>
-        {polygons.map((polygon, index) => {
+        {polygons.map(polygon => {
           const name = annotationName(polygon);
+          const value = area(polygon.pixels);
+          const actions = `object-actions-${id}-${polygon.id}`;
           return <li key={polygon.id} data-selected={editor.selected === polygon.id}>
             <div className="polygon-row" role="group" aria-label={name}>
-              <button aria-pressed={editor.selected === polygon.id} disabled={drawing}
-                onClick={() => change(old => ({ ...old, selected: polygon.id }))}>{name}</button>
-              <div className="measure-values">
-                <span>{count.format(polygon.pixels)} {t.pixels}</span>
-                {selected !== polygon && area(polygon.pixels)}
-              </div>
-              <div className="row-actions">
-                <button aria-label={t.exclude} aria-pressed={polygon.excluded} disabled={drawing}
+              <button className="object-select" aria-label={name}
+                aria-description={polygon.excluded ? `${value} · ${t.excluded}` : value}
+                aria-pressed={editor.selected === polygon.id} disabled={drawing}
+                onClick={() => change(old => ({ ...old, selected: polygon.id }))}>
+                <span>{name}</span>
+                {polygon.excluded && <small>{t.excluded}</small>}
+                <span className="object-area">{value}</span>
+              </button>
+              <IconButton icon={hidden.has(polygon.id) ? 'hidden' : 'overlay'} label={t.showObject(name)}
+                aria-pressed={!hidden.has(polygon.id)} disabled={drawing}
+                onClick={() => toggleVisibility(polygon.id)} />
+              <IconButton icon="more" label={t.objectActions(name)} popoverTarget={actions} disabled={drawing} />
+              <div id={actions} className="control-popover" popover="auto" role="group" aria-label={t.objectActions(name)}>
+                <button disabled={drawing} popoverTarget={actions} popoverTargetAction="hide"
                   onClick={() => change(old => editPolygons(old, old.polygons.map(item =>
                     item.id === polygon.id ? { ...item, excluded: !item.excluded } : item)))}>
-                  {polygon.excluded ? t.excluded : t.exclude}
+                  {polygon.excluded ? t.reinclude : t.exclude}
                 </button>
-                <button disabled={drawing} onClick={() => change(old => editPolygons(old,
-                  old.polygons.filter(item => item.id !== polygon.id),
-                  old.selected === polygon.id ? null : old.selected))}>{t.remove}</button>
-                <PolygonMaskExport field={id} lang={lang} disabled={drawing} polygon={editor.polygons[index]} name={name} width={width} height={height} />
+                <button disabled={drawing} onClick={event => {
+                  const row = event.currentTarget.closest('li');
+                  const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+                  focusAfterDelete.current = neighbor?.querySelector<HTMLButtonElement>('.object-select') ?? exportButton.current;
+                  event.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover();
+                  change(old => removeAnnotation(old, polygon.id));
+                }}>{t.remove}</button>
               </div>
             </div>
           </li>;
         })}
       </ul>}
+      <div className="export-actions">
+        <button ref={exportButton} popoverTarget={`exports-${id}`}>{t.export}</button>
+        <div id={`exports-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.export}>
+          <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
+            polygons={editor.polygons} scale={calibration} />
+          <PolygonMaskExport key={selected?.id} field={id} lang={lang} disabled={drawing}
+            polygon={editor.polygons.find(item => item.id === editor.selected)}
+            name={selected ? annotationName(selected) : undefined} width={width} height={height} />
+        </div>
+      </div>
     </div>
   );
 }
