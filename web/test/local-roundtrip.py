@@ -19,6 +19,7 @@ CSV_HEADER = (
 )
 CSV_FIRST = b"1,1,60,px^2,240,nm^2,2\r\n"
 CSV_SECOND = b"1,2,32,px^2,128,nm^2,2\r\n"
+CSV_CURRENT = b"1,1,50,px^2,450,nm^2,3\r\n"
 
 
 class CheckFailed(Exception):
@@ -295,7 +296,47 @@ async def restore_flow(browser, origin, launch_url, tiff, sidecar):
             raise CheckFailed("wrong-image restore did not report an image mismatch") from None
         after = await save_edits(page, field)
         check(before == after, "wrong-image restore changed the edits")
-        await csv_export(page, b"1,1,50,px^2,450,nm^2,3\r\n")
+        await csv_export(page, CSV_CURRENT)
+
+
+async def corrupt_restore_flow(browser, origin, launch_url, tiff, sidecar):
+    check(sidecar.endswith(b"}"), "saved session has no closing JSON brace")
+    payload = {"name": "edits.json", "mimeType": "application/json", "buffer": sidecar}
+    truncated = {**payload, "name": "truncated.json", "buffer": sidecar[:-1]}
+    async with viewer(browser, origin, launch_url) as page:
+        field = await open_image(page, origin, tiff, "16", [0, 255])
+        inspection = page.locator('.pane-inspection[data-field="A"]')
+        calibration = inspection.get_by_role("textbox", name="Calibration (nm/px)")
+        await rectangle(page, field, 48, 50, 58, 55)
+        await calibration.fill("3")
+        await csv_export(page, CSV_CURRENT)
+        before = await save_edits(page, field)
+        check(before != sidecar, "current edits must differ from the restore target")
+
+        load = button(field, "Load edits")
+        await choose(page, load, truncated)
+        try:
+            await expect(field.get_by_role("alert")).to_have_text(
+                "The session JSON has an invalid format, version, or content."
+            )
+        except AssertionError:
+            raise CheckFailed("truncated session did not report invalid JSON") from None
+        check(await save_edits(page, field) == before, "truncated session changed the edits")
+        await expect(calibration).to_have_value("3")
+        await csv_export(page, CSV_CURRENT)
+
+        async def accept_discard(dialog):
+            await dialog.accept()
+
+        page.once("dialog", accept_discard)
+        await choose(page, load, payload)
+        try:
+            await expect(field.get_by_role("status")).to_have_text("Session loaded.")
+        except AssertionError:
+            raise CheckFailed("valid session did not load after truncated session") from None
+        check(await save_edits(page, field) == sidecar, "recovered session differs from saved edits")
+        await expect(calibration).to_have_value("2")
+        await csv_export(page, CSV_SECOND)
 
 
 async def run(temp):
@@ -313,6 +354,7 @@ async def run(temp):
                     tiff = fixture("source.tiff", "image/tiff", "I;16", (1000, 5000), "TIFF")
                     sidecar = await polygon_flow(browser, origin, launch_url, tiff)
                     await restore_flow(browser, origin, launch_url, tiff, sidecar)
+                    await corrupt_restore_flow(browser, origin, launch_url, tiff, sidecar)
             finally:
                 await asyncio.wait_for(browser.close(), 3)
         finally:
