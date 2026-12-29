@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import type { Copy } from './copy';
+import { filmstripPageIndex } from './navigation';
 import type { Preview } from './preview';
 
 type Props = {
@@ -44,14 +45,32 @@ export function Filmstrip({ open, items, panes, selected, compare, select, t }: 
   }
 
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const destination = {
-      ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: items.length - 1,
-    }[event.key];
-    if (destination === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
-    event.preventDefault();
-    const container = strip.current!;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const container = strip.current;
+    if (!container) return;
+    let destination: number;
+    switch (event.key) {
+      case 'ArrowLeft': destination = index - 1; break;
+      case 'ArrowRight': destination = index + 1; break;
+      case 'Home': destination = 0; break;
+      case 'End': destination = items.length - 1; break;
+      case 'PageUp':
+      case 'PageDown': {
+        if (event.shiftKey) return;
+        const style = getComputedStyle(container);
+        const gap = parseFloat(style.columnGap) || 0;
+        const viewport = container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const pitch = event.currentTarget.getBoundingClientRect().width + gap;
+        // The last visible thumbnail does not need a trailing gap.
+        destination = filmstripPageIndex(index, items.length, event.key, viewport + gap, pitch);
+        break;
+      }
+      default: return;
+    }
     const buttons = container.querySelectorAll('button');
     const button = buttons[Math.max(0, Math.min(buttons.length - 1, destination))];
+    if (!button) return;
+    event.preventDefault();
     button.focus({ preventScroll: true });
     revealThumbnail(container, button);
   }

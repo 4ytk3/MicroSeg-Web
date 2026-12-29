@@ -1,6 +1,14 @@
 export type WheelMode = 'auto' | 'mouse' | 'trackpad';
 export type HeldSpace = { used: boolean };
 
+export function filmstripPageIndex(
+  index: number, count: number, key: 'PageUp' | 'PageDown', usableWidth: number, pitch: number,
+) {
+  const columns = pitch > 0 ? Math.max(1, Math.floor(usableWidth / pitch)) : 1;
+  const destination = key === 'PageUp' ? index - columns : index + columns;
+  return Math.max(0, Math.min(count - 1, destination));
+}
+
 export function isSpace({ code, key }: Pick<KeyboardEvent, 'code' | 'key'>) {
   return code === 'Space' || key === ' ';
 }
