@@ -339,6 +339,61 @@ async def corrupt_restore_flow(browser, origin, launch_url, tiff, sidecar):
         await csv_export(page, CSV_SECOND)
 
 
+async def canceled_restore_flow(browser, origin, launch_url, tiff, sidecar, temp):
+    target = Path(temp) / "edits.json"
+    target.write_bytes(sidecar)
+    async with viewer(browser, origin, launch_url) as page:
+        field = await open_image(page, origin, tiff, "16", [0, 255])
+        inspection = page.locator('.pane-inspection[data-field="A"]')
+        calibration = inspection.get_by_role("textbox", name="Calibration (nm/px)")
+        await rectangle(page, field, 48, 50, 58, 55)
+        await calibration.fill("3")
+        await csv_export(page, CSV_CURRENT)
+        before = await save_edits(page, field)
+        check(before != sidecar, "current edits must differ from the restore target")
+
+        load = button(field, "Load edits")
+        status = field.get_by_role("status")
+        confirmation = (
+            "confirm",
+            f"Field A ({tiff['name']})\n\n"
+            "Discard unsaved edits and any polygon draft and load this session?",
+        )
+        dialogs = []
+
+        async def cancel_load(dialog):
+            dialogs.append((dialog.type, dialog.message))
+            await dialog.dismiss()
+
+        page.once("dialog", cancel_load)
+        await choose(page, load, target)
+        try:
+            await expect(status).to_have_text("Session load canceled.")
+        except AssertionError:
+            raise CheckFailed("canceled session did not report cancellation") from None
+        check(dialogs == [confirmation], "first session load did not show discard confirmation")
+        check(await save_edits(page, field) == before, "canceled session changed the edits")
+        await expect(calibration).to_have_value("3")
+        await csv_export(page, CSV_CURRENT)
+        print("PASS canceled session confirmation, status, JSON, calibration and CSV")
+
+        async def confirm_load(dialog):
+            dialogs.append((dialog.type, dialog.message))
+            await dialog.accept()
+
+        page.once("dialog", confirm_load)
+        await choose(page, load, target)
+        try:
+            await expect(status).to_have_text("Session loaded.")
+        except AssertionError:
+            raise CheckFailed("confirmed session did not load after cancellation") from None
+        check(dialogs == [confirmation, confirmation], "reselected session did not show discard confirmation")
+        check(await save_edits(page, field) == sidecar, "confirmed session differs from saved edits")
+        await expect(calibration).to_have_value("2")
+        await csv_export(page, CSV_SECOND)
+        print("PASS reselected session confirmation, status, JSON, calibration and CSV")
+
+
 async def run(temp):
     async with local_api(temp) as (origin, launch_url):
         playwright = await asyncio.wait_for(async_playwright().start(), 8)
@@ -355,6 +410,7 @@ async def run(temp):
                     sidecar = await polygon_flow(browser, origin, launch_url, tiff)
                     await restore_flow(browser, origin, launch_url, tiff, sidecar)
                     await corrupt_restore_flow(browser, origin, launch_url, tiff, sidecar)
+                    await canceled_restore_flow(browser, origin, launch_url, tiff, sidecar, temp)
             finally:
                 await asyncio.wait_for(browser.close(), 3)
         finally:
