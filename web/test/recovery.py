@@ -527,6 +527,7 @@ def malformed_records(context, legacy):
     image = doc["image"]
     good = {"id": "fixture", "image": f'{image["width"]}x{image["height"]}:{image["sha256"]}',
             "savedAt": 1700000000000, "json": legacy.decode()}
+    warning_text = "Some drafts are damaged and have been left untouched."
     for broken, change in [
         (dict(good, savedAt=float("nan"), previous=good), {"savedAt": None}),
         (dict(good, extra={"flag": 1}, previous=good), {"extra": {"flag": 2}}),
@@ -555,15 +556,35 @@ def malformed_records(context, legacy):
         button(page, "Restore").click()
         expect(page.locator(".selection-measurement strong")).to_have_text("55 px²")
         assert download(page, "Save edits") == legacy
+        warning = page.get_by_text(warning_text, exact=True)
+        if broken["previous"]:
+            expect(warning).to_be_visible()
         button(page, "Drafts").click()
         page.once("dialog", lambda d: d.accept())
         button(page, "Delete draft").click()
         expect(button(page, "Drafts")).to_have_count(0)
         assert records(seed) == []
+        expect(warning).to_have_count(0)
         page.close()
 
-    # Keep the valid backup identical while another tab edits the rejected side.
+    # A fully corrupt sibling keeps the warning visible without offering recovery.
     broken = dict(good, json="{", previous=good)
+    sibling = dict(good, id="corrupt", json="[")
+    records(seed, broken)
+    page = open_page(context)
+    warning = page.get_by_text(warning_text, exact=True)
+    expect(warning).to_be_visible()
+    button(page, "Recover draft").click()
+    expect(button(page, "Delete draft")).to_have_count(1)
+    records(seed, sibling)
+    page.once("dialog", lambda d: d.accept())
+    button(page, "Delete draft").click()
+    expect(button(page, "Recover draft")).to_have_count(0)
+    expect(warning).to_be_visible()
+    assert records(seed) == [sibling]
+    page.close()
+
+    # Keep the valid backup identical while another tab edits the rejected side.
     records(seed, broken)
     page = open_page(context)
     expect(button(page, "Recover draft")).to_be_visible()
