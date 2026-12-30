@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { IconButton } from './IconButton';
 import type { Copy } from './copy';
 import { ParticleStatisticsPanel, type StatisticsControls } from './ParticleStatisticsPanel';
@@ -16,17 +16,23 @@ type Props = {
   height: number;
   hidden: ReadonlySet<number>;
   statistics: StatisticsControls;
+  scaleBar: ReactNode;
   toggleVisibility: (id: number) => void;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics, scaleBar }: Props) {
   const exportButton = useRef<HTMLButtonElement>(null);
+  const exportMenu = useRef<HTMLDivElement>(null);
   const focusAfterDelete = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     focusAfterDelete.current?.focus();
     focusAfterDelete.current = null;
   }, [editor.polygons]);
+  useLayoutEffect(() => {
+    // Updated measurements can move the export trigger outside the inspector scrollport.
+    exportMenu.current?.hidePopover?.();
+  }, [editor.calibration]);
 
   const calibration = parseCalibration(editor.calibration);
   const invalidCalibration = Number.isNaN(calibration);
@@ -71,6 +77,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
               change(old => ({ ...old, calibration }));
             }} />
         </label>
+        {scaleBar}
         <div className="measure-values" role="group" aria-label={t.includedTotal}>
           <strong>{t.includedTotal}</strong>
           <span>{count.format(included.length)}/{count.format(polygons.length)}</span>
@@ -131,7 +138,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
       </ul>}
       <div className="export-actions">
         <button ref={exportButton} popoverTarget={`exports-${id}`}>{t.export}</button>
-        <div id={`exports-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.export}>
+        <div ref={exportMenu} id={`exports-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.export}>
           <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
             polygons={editor.polygons} scale={calibration} />
           <PolygonMaskExport key={selected?.id} field={id} lang={lang} disabled={drawing}

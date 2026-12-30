@@ -618,6 +618,7 @@ function App() {
               function currentSuggestion() {
                 const current = latest.current[imageId];
                 return !!current && showInspector && activeField.current === id && switched === fieldSwitches.current
+                  && assignments.current[id] === imageId
                   && current.image === pane.image && current.sessionRevision === pane.sessionRevision
                   && current.replacementRevision === pane.replacementRevision && !current.pending && !current.sessionBusy;
               }

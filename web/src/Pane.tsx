@@ -15,6 +15,7 @@ import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
+import { ScaleBarCalibration } from './ScaleBarCalibration';
 import { canAcceptMask, preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
 import { useMaskTools } from './useMaskTools';
@@ -190,6 +191,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
 
   function canUsePair() {
     return pairEnabled && currentSuggestion() && !drag.current && !tools.gesture.current && !hasOpenPopover();
+  }
+
+  const scaleBarDisabled = suggestionDisabled || !!draft || geometryEditing || !!split || !!tools.tool;
+  function canUseScaleBar() {
+    return !scaleBarDisabled && currentSuggestion() && !drag.current && !tools.gesture.current;
   }
 
   function applyPair(operation: MaskPairOperation) {
@@ -923,6 +929,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             select={selected => changeEditor(old => old.selected === selected ? old : { ...old, selected })} />}
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
+            scaleBar={<ScaleBarCalibration id={id} t={t} lang={lang} image={image} source={imageNode}
+              editor={editor} scope={suggestionScope} disabled={scaleBarDisabled} current={canUseScaleBar}
+              apply={(expected, scale) => changeEditor((old, context) =>
+                old === expected && !context.geometryEditing && canUseScaleBar()
+                  ? { ...old, calibration: String(scale) } : old)} />}
             statistics={{ open: statisticsOpen, toggle: () => setStatisticsOpen(open => !open),
               distribution, setWeighting, activeBin, setBin, canHighlight, highlighted }}
             hidden={hidden} toggleVisibility={annotation => {
