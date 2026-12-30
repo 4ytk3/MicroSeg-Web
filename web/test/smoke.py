@@ -750,8 +750,12 @@ def run():
         header = b"schema_version,polygon_id,pixel_count,pixel_area_unit,calibrated_area,calibrated_area_unit,scale_nm_per_px\r\n"
         first_csv, body = download(csv_a, csv_name)
         assert body == header + b"1,2,60,px^2,240,nm^2,2\r\n1,3,10,px^2,40,nm^2,2\r\n"
+        exports_a = inspection(a).locator("#exports-A")
         for value in ["", "=1+1", "1e308", "1e-308"]:
+            assert exports_a.evaluate("node => node.matches(':popover-open')")
             calibration_a.fill(value)
+            assert not exports_a.evaluate("node => node.matches(':popover-open')")
+            assert calibration_a.evaluate("node => node === document.activeElement")
             name, body = download(csv_a, csv_name)
             assert name != first_csv
             assert body == header + b"1,2,60,px^2,,,\r\n1,3,10,px^2,,,\r\n"
@@ -1824,6 +1828,7 @@ def compare_keyboard_focus(page, source):
             inspector = page.get_by_role("complementary", name="Inspector", exact=True)
             expect(inspector.locator(".polygon-row")).to_have_count(4)
             calibration = inspector.get_by_role("textbox", name="Calibration (nm/px)")
+            scale_bar = inspector.get_by_role("button", name="Detect scale bar", exact=True)
             statistics = inspector.get_by_role("button", name="Particle statistics", exact=True)
             inspector.locator(".polygon-row .object-select").first.focus()
             calibration.evaluate("""node => {
@@ -1833,10 +1838,14 @@ def compare_keyboard_focus(page, source):
             page.keyboard.press("Shift+Tab")
             visible_focus(statistics, (width, "scrolled inspector particle statistics", "reverse"))
             page.keyboard.press("Shift+Tab")
+            visible_focus(scale_bar, (width, "scrolled inspector scale bar", "reverse"))
+            page.keyboard.press("Shift+Tab")
             visible_focus(calibration, (width, "scrolled inspector calibration"))
             page.set_viewport_size({"width": 320, "height": 800})
             calibration.fill("1e308")
             calibration.press("Tab")
+            visible_focus(scale_bar, (320, "detect scale bar"))
+            page.keyboard.press("Tab")
             visible_focus(statistics, (320, "particle statistics"))
             page.keyboard.press("Tab")
             first_row = inspector.get_by_role("button", name="Polygon 1", exact=True)
