@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { excelWorkbook, ExcelLimitError } from './excel';
 import { canExportImageJRoi, encodeImageJRoi } from './imagej';
+import { particleGraph } from './particleGraphs';
+import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Sample } from './particleSamples';
 import { parseCalibration, type Annotation } from './polygon';
 import { downloadPolygonFile, MaskSizeError, polygonMask, scaleImage } from './polygonDownload';
@@ -11,6 +13,8 @@ import './polygonExports.css';
 
 const labels = {
   ja: {
+    graphs: 'グラフを保存',
+    graphDownload: (format: string) => `粒径分布を ${format} で保存`,
     csv: '集計対象の CSV',
     excel: '計測と統計の Excel (.xlsx)',
     limit: 'Excel の数値または容量の範囲を超えています。CSV をご利用ください。',
@@ -24,6 +28,8 @@ const labels = {
     size: 'マスク PNG は 1,600 万画素、各辺 16,384 px までです。',
   },
   en: {
+    graphs: 'Save graphs',
+    graphDownload: (format: string) => `Download particle distribution as ${format}`,
     csv: 'Included objects CSV',
     excel: 'Excel workbook (.xlsx)',
     limit: 'Outside Excel’s numeric or size limits. Use CSV instead.',
@@ -55,9 +61,12 @@ function ExportButton({ label, accessibleName, hint, disabled, text, run }: Butt
 
   async function start() {
     setError(null);
-    setBusy(true);
     try {
-      await run();
+      const pending = run();
+      if (pending) {
+        setBusy(true);
+        await pending;
+      }
     } catch (failure) {
       setError(failure instanceof MaskSizeError ? 'size' : failure instanceof ExcelLimitError ? 'limit' : 'error');
     } finally {
@@ -69,6 +78,19 @@ function ExportButton({ label, accessibleName, hint, disabled, text, run }: Butt
     <button type="button" aria-label={accessibleName} title={hint} aria-description={hint} aria-busy={busy} disabled={disabled || busy}
       onClick={() => void start()}>{label}</button>
     {error && <span className="polygon-export-error" role="alert">{text[error]}</span>}
+  </div>;
+}
+
+export function GraphExports({ field, lang, disabled, distribution }: ExportProps & {
+  distribution: ParticleSizeDistribution;
+}) {
+  const text = labels[lang === 'ja' ? 'ja' : 'en'];
+  return <div className="statistics-toolbar graph-exports" role="group" aria-label={text.graphs}>
+    <span>{text.graphs}</span>
+    {(['svg', 'pdf'] as const).map(format =>
+      <ExportButton key={format} label={format.toUpperCase()} accessibleName={text.graphDownload(format.toUpperCase())}
+        text={text} disabled={disabled} run={() => downloadPolygonFile(particleGraph(distribution, format), field, undefined, format)} />
+    )}
   </div>;
 }
 

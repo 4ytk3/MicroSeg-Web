@@ -79,13 +79,14 @@ export async function polygonMask(polygon: Annotation, width: number, height: nu
   });
 }
 
-export function downloadPolygonFile(blob: Blob, field: string, polygonId?: number, format: 'png' | 'roi' | 'xlsx' | 'scale' = 'png') {
+export function downloadPolygonFile(blob: Blob, field: string, polygonId?: number, format: 'png' | 'roi' | 'xlsx' | 'scale' | 'svg' | 'pdf' = 'png') {
   if (field !== 'A' && field !== 'B') throw new TypeError('Invalid field');
   if (polygonId !== undefined && (!Number.isSafeInteger(polygonId) || polygonId < 1)) {
     throw new TypeError('Invalid polygon ID');
   }
   const suffix = crypto.randomUUID();
-  const name = format === 'xlsx' ? `measurements-${suffix}.xlsx`
+  const name = format === 'svg' || format === 'pdf' ? `particle-distribution-${suffix}.${format}`
+    : format === 'xlsx' ? `measurements-${suffix}.xlsx`
     : format === 'scale' ? `scale-${suffix}.png`
     : polygonId === undefined ? `polygons-${suffix}.csv`
     : format === 'roi' ? `polygon-${polygonId}-${suffix}.roi` : `polygon-${polygonId}-mask-${suffix}.png`;

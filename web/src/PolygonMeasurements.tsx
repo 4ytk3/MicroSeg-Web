@@ -19,12 +19,12 @@ type Props = {
   statistics: StatisticsControls;
   scaleBar: ReactNode;
   scaleImage: ReactNode;
-  imageJ: { scope: string; disabled: boolean; current: () => boolean };
+  inspectorEdit: { scope: string; disabled: boolean; current: () => boolean };
   toggleVisibility: (id: number) => void;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics, scaleBar, scaleImage, imageJ }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics, scaleBar, scaleImage, inspectorEdit }: Props) {
   const exportButton = useRef<HTMLButtonElement>(null);
   const exportMenu = useRef<HTMLDivElement>(null);
   const focusAfterDelete = useRef<HTMLButtonElement | null>(null);
@@ -95,7 +95,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
       </div>
       <div id={`statistics-${id}`} role="region" aria-labelledby={`statistics-toggle-${id}`} hidden={!statistics.open}>
         {statistics.distribution && <ParticleStatisticsPanel t={t} lang={lang} width={width} height={height}
-          annotations={editor.polygons} hidden={hidden}
+          field={id} graphDisabled={inspectorEdit.disabled} annotations={editor.polygons} hidden={hidden}
           scale={calibration} selected={committedSelection} distribution={statistics.distribution}
           setWeighting={statistics.setWeighting} activeBin={statistics.activeBin} setBin={statistics.setBin}
           canHighlight={statistics.canHighlight} />}
@@ -148,12 +148,12 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
           <PolygonMaskExport key={selected?.id} field={id} lang={lang} disabled={drawing}
             polygon={committedSelection}
             name={selected ? annotationName(selected) : undefined} width={width} height={height} />
-          <ImageJExport key={`roi-${selected?.id}`} field={id} lang={lang} disabled={imageJ.disabled}
+          <ImageJExport key={`roi-${selected?.id}`} field={id} lang={lang} disabled={inspectorEdit.disabled}
             polygon={committedSelection} width={width} height={height} />
           {scaleImage}
         </div>
-        <ImageJImport key={imageJ.scope} t={t} editor={editor} width={width} height={height}
-          disabled={imageJ.disabled} current={imageJ.current} change={change} />
+        <ImageJImport key={inspectorEdit.scope} t={t} editor={editor} width={width} height={height}
+          disabled={inspectorEdit.disabled} current={inspectorEdit.current} change={change} />
       </div>
     </div>
   );

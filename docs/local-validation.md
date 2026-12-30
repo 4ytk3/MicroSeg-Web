@@ -124,6 +124,7 @@ python3 -B test/imagej.py
 
 ```sh
 python3 -B test/statistics.py
+python3 -B test/graphs.py
 python3 -B test/distances.py
 python3 -B test/aggregation.py
 python3 -B test/orientation.py
@@ -135,6 +136,8 @@ python3 -B test/samples.py
 ```
 
 合成 PNG とマスク・ポリゴンを含む v2 JSON を使い、形状指標、D10・D50・D90、ヒストグラムと累積分布、キーボードでの強調と解除を照合します。非表示・除外・空・同径・近接した粒径・無効な校正、ブラシ操作と画像切り替え、狭い画面も確認します。強調の前後でセッション JSON、CSV、PNG と未保存状態を比較します。成功時は `PASS synthetic particle statistics` を表示します。
+
+`graphs.py` は 320 px 幅の日本語画面とデスクトップの英語画面で、キーボードから[粒径分布](particle-size-statistics.md#粒径分布)の SVG と PDF を保存します。面積 1・4・9 px² などから独立に求めた分位点、棒の位置と高さ、累積曲線の各段をファイルの文字と描画命令に照らして検査します。SVG の文字の重なり、PDF の参照位置、重み・校正・表示・編集の変更と Undo／Redo、セッションと画像の差し替えも確認します。`pdftoppm` があれば PDF を 72 dpi で描画して棒と曲線の画素を照合し、なければ描画検査のスキップを明記します。成功時は `PASS synthetic particle graphs` を表示します。
 
 `distances.py` は[重心間距離](particle-size-statistics.md#重心間距離)の明示計算を日英のキーボード操作と 320 px 幅で確認します。比較相手まで 5 px、最近傍まで 2 px の配置で 2 nm/px の換算、対象の非表示・除外、編集で重心が一致した場合、Undo／Redo と同じ ID を使うセッション・画像の差し替えを照合します。計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic particle distances` を表示します。
 
