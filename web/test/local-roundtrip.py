@@ -211,6 +211,27 @@ async def save_edits(page, field):
                           r"microseg-session-v[12]-[a-f0-9-]+\.json")
 
 
+async def verify_masks(page, inspection):
+    for number, bounds, pixels in ((1, (12, 14, 22, 20), 60), (2, (36, 30, 44, 34), 32)):
+        await button(inspection, f"Polygon {number}").click()
+        await button(inspection, "Export").click()
+        mask = await download(
+            page, button(inspection, f"Download mask PNG for Polygon {number}"),
+            rf"microseg-A-polygon-{number}-mask-[a-f0-9-]+\.png",
+        )
+        await page.keyboard.press("Escape")
+        with Image.open(BytesIO(mask), formats=["PNG"]) as image:
+            check(image.size == (WIDTH, HEIGHT), "mask dimensions")
+            rgba = image.convert("RGBA")
+            # Include alpha and check placement as well as foreground pixel count.
+            expected = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 255))
+            expected.paste((255, 255, 255, 255), bounds)
+            count = rgba.getcolors(3)
+            check(count is not None and (pixels, (255, 255, 255, 255)) in count,
+                  "mask foreground pixel count")
+            check(rgba.tobytes() == expected.tobytes(), "mask pixel placement or background")
+
+
 async def polygon_flow(browser, origin, launch_url, tiff):
     async with viewer(browser, origin, launch_url) as page:
         png = fixture("source.png", "image/png", "L", (64, 192), "PNG")
@@ -238,24 +259,7 @@ async def polygon_flow(browser, origin, launch_url, tiff):
         await expect(first.get_by_text("Excluded", exact=True)).to_be_hidden()
         await csv_export(page, CSV_FIRST + CSV_SECOND)
 
-        for number, bounds, pixels in ((1, (12, 14, 22, 20), 60), (2, (36, 30, 44, 34), 32)):
-            await button(inspection, f"Polygon {number}").click()
-            await button(inspection, "Export").click()
-            mask = await download(
-                page, button(inspection, f"Download mask PNG for Polygon {number}"),
-                rf"microseg-A-polygon-{number}-mask-[a-f0-9-]+\.png",
-            )
-            await page.keyboard.press("Escape")
-            with Image.open(BytesIO(mask), formats=["PNG"]) as image:
-                check(image.size == (WIDTH, HEIGHT), "mask dimensions")
-                rgba = image.convert("RGBA")
-                # Include alpha and check placement as well as foreground pixel count.
-                expected = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 255))
-                expected.paste((255, 255, 255, 255), bounds)
-                count = rgba.getcolors(3)
-                check(count is not None and (pixels, (255, 255, 255, 255)) in count,
-                      "mask foreground pixel count")
-                check(rgba.tobytes() == expected.tobytes(), "mask pixel placement or background")
+        await verify_masks(page, inspection)
         await actions.click()
         await button(first, "Exclude").click()
         return await save_edits(page, field)
@@ -394,6 +398,66 @@ async def canceled_restore_flow(browser, origin, launch_url, tiff, sidecar, temp
         print("PASS reselected session confirmation, status, JSON, calibration and CSV")
 
 
+async def uncalibrated_flow(browser, origin, launch_url, tiff, sidecar):
+    first_row = b"1,1,60,px^2,,,\r\n"
+    second_row = b"1,2,32,px^2,,,\r\n"
+    payload = {"name": "edits.json", "mimeType": "application/json", "buffer": sidecar}
+    async with viewer(browser, origin, launch_url) as page:
+        field = await open_image(page, origin, tiff, "16", [0, 255])
+        await choose(page, button(field, "Load edits"), payload)
+        await expect(field.get_by_role("status")).to_have_text("Session loaded.")
+        inspection = page.locator('.pane-inspection[data-field="A"]')
+        calibration = inspection.get_by_role("textbox", name="Calibration (nm/px)")
+        await expect(calibration).to_have_value("2")
+        await calibration.fill("")
+        await expect(calibration).to_have_value("")
+        await csv_export(page, second_row)
+        saved = await save_edits(page, field)
+        check(saved != sidecar, "clearing calibration did not change the saved session")
+
+    async with viewer(browser, origin, launch_url) as page:
+        field = await open_image(page, origin, tiff, "16", [0, 255])
+        inspection = page.locator('.pane-inspection[data-field="A"]')
+        calibration = inspection.get_by_role("textbox", name="Calibration (nm/px)")
+        await rectangle(page, field, 48, 50, 58, 55)
+        await calibration.fill("3")
+        await csv_export(page, CSV_CURRENT)
+
+        confirmation = (
+            "confirm",
+            f"Field A ({tiff['name']})\n\n"
+            "Discard unsaved edits and any polygon draft and load this session?",
+        )
+        dialogs = []
+
+        async def accept_expected(dialog):
+            dialogs.append((dialog.type, dialog.message))
+            if dialogs == [confirmation]:
+                await dialog.accept()
+            else:
+                await dialog.dismiss()
+
+        page.on("dialog", accept_expected)
+        await choose(page, button(field, "Load edits"), {**payload, "buffer": saved})
+        try:
+            await expect(field.get_by_role("status")).to_have_text("Session loaded.")
+        except AssertionError:
+            raise CheckFailed("uncalibrated session did not load over calibrated edits") from None
+        check(await calibration.input_value() == "", "calibration leaked into restored session")
+        check(await save_edits(page, field) == saved, "uncalibrated session differs after roundtrip")
+
+        first = inspection.get_by_role("group", name="Polygon 1", exact=True)
+        await expect(first.get_by_text("Excluded", exact=True)).to_be_visible()
+        await csv_export(page, second_row)
+        await button(first, "Actions for Polygon 1").click()
+        await button(first, "Reinclude").click()
+        await expect(first.get_by_text("Excluded", exact=True)).to_be_hidden()
+        await csv_export(page, first_row + second_row)
+        check(dialogs == [confirmation], "uncalibrated session load showed unexpected dialogs")
+        await verify_masks(page, inspection)
+        print("PASS uncalibrated restore, CSV and mask pixels")
+
+
 async def run(temp):
     async with local_api(temp) as (origin, launch_url):
         playwright = await asyncio.wait_for(async_playwright().start(), 8)
@@ -409,6 +473,7 @@ async def run(temp):
                     tiff = fixture("source.tiff", "image/tiff", "I;16", (1000, 5000), "TIFF")
                     sidecar = await polygon_flow(browser, origin, launch_url, tiff)
                     await restore_flow(browser, origin, launch_url, tiff, sidecar)
+                    await uncalibrated_flow(browser, origin, launch_url, tiff, sidecar)
                     await corrupt_restore_flow(browser, origin, launch_url, tiff, sidecar)
                     await canceled_restore_flow(browser, origin, launch_url, tiff, sidecar, temp)
             finally:
