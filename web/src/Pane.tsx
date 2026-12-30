@@ -15,7 +15,7 @@ import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } 
 import { visibleDistribution } from './particleSamples';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
-import { editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
+import { appendPolygon, editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { usePreviewTiles } from './previewTiles';
@@ -201,9 +201,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     return pairEnabled && currentSuggestion() && !drag.current && !tools.gesture.current && !hasOpenPopover();
   }
 
-  const scaleBarDisabled = suggestionDisabled || !!draft || geometryEditing || !!split || !!tools.tool;
-  function canUseScaleBar() {
-    return !scaleBarDisabled && currentSuggestion() && !drag.current && !tools.gesture.current;
+  const inspectorEditDisabled = suggestionDisabled || !!draft || geometryEditing || !!split || !!tools.tool;
+  function canEditFromInspector() {
+    return !inspectorEditDisabled && currentSuggestion() && !drag.current && !tools.gesture.current;
   }
 
   function applyPair(operation: MaskPairOperation) {
@@ -550,10 +550,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     const pixels = measurePolygon(draft, image.width, image.height);
     if (!validPolygon(pixels)) return;
     setCursor(null);
-    changeEditor(old => {
-      const polygon = { id: old.nextId, points: draft, pixels, excluded: false };
-      return { ...editPolygons(old, [...old.polygons, polygon], polygon.id), draft: null, nextId: old.nextId + 1 };
-    });
+    changeEditor(old => appendPolygon(old, draft, pixels));
     viewport.current?.focus({ preventScroll: true });
   }
 
@@ -1058,10 +1055,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             select={selected => changeEditor(old => old.selected === selected ? old : { ...old, selected })} />}
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
+            imageJ={{ scope: suggestionScope, disabled: inspectorEditDisabled, current: canEditFromInspector }}
             scaleBar={<ScaleBarCalibration id={id} t={t} lang={lang} image={image} source={imageNode}
-              editor={editor} scope={suggestionScope} disabled={scaleBarDisabled} current={canUseScaleBar}
+              editor={editor} scope={suggestionScope} disabled={inspectorEditDisabled} current={canEditFromInspector}
               apply={(expected, scale) => changeEditor((old, context) =>
-                old === expected && !context.geometryEditing && canUseScaleBar()
+                old === expected && !context.geometryEditing && canEditFromInspector()
                   ? { ...old, calibration: String(scale) } : old)} />}
             statistics={{ open: statisticsOpen, toggle: () => setStatisticsOpen(open => !open),
               distribution, setWeighting, activeBin, setBin, canHighlight, highlighted }}

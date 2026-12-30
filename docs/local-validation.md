@@ -85,6 +85,17 @@ python3 -B test/smoke.py
 - 同寸別画像、旧 v1 JSON、未校正、保留、復元の取り消し、個別・全件削除、破損と予備の版、容量不足と保存禁止の模擬、別タブ、遅延書き込み、無効時、狭い画面、キーボード、手動保存と離脱確認を検査します。成功時は `PASS synthetic recovery crash and edges` を表示します。
 - `smoke.py` は従来の操作と離脱確認の回帰用です。実際のディスク枯渇、OS の停止や電源断、別ブラウザーの永続性は対象外です。
 
+### ImageJ ポリゴンの往復
+
+ビルド済みの Web と Python Playwright、Chromium があるホストで `web/` から実行します。画像は合成 PNG、プレビュー応答は既存のローカルモックを使います。
+
+```sh
+node --experimental-strip-types --test test/imagej.test.mjs
+python3 -B test/imagej.py
+```
+
+出力処理から独立して組み立てた ImageJ バイト列を使います。左上 (4, 3)、右下 (14, 9) のポリゴンで 60 画素、2 nm/px で 240 nm² を照合します。ブラウザーでは 320 px 幅の日英キーボード操作、マスク選択時の出力禁止、追加 ID と選択、Undo／Redo、未保存状態、v1・v2 JSON、CSV、元解像度 PNG の全画素、出力バイト列と再読込を確認します。破損時の状態保持と、編集・再選択・セッション読込・視野切替・画像差し替えをまたぐ遅延読込の破棄も検査します。成功時は `PASS synthetic ImageJ polygon ROI` を表示します。ImageJ 実機との相互運用は検査範囲外です。
+
 ### 粒子統計の合成ブラウザー回帰
 
 ビルドと Chromium の準備ができたホストで、`web/` から実行します。

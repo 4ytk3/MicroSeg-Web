@@ -228,7 +228,10 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 }
 .polygon-row .icon-button[aria-pressed="true"] { background: transparent; border-color: transparent; }
 .polygon-row .icon-button:hover { background: var(--hover); }
-.export-actions { padding: 6px 10px; }
+.export-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+.export-actions > button { padding-inline: 7px; }
+.export-actions > button:disabled { opacity: .55; cursor: default; }
+.export-actions > span { flex-basis: 100%; font-size: 12px; }
 .control-popover {
   color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
   padding: 6px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px);
