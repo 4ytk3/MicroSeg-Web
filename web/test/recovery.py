@@ -561,6 +561,36 @@ def malformed_records(context, legacy):
         expect(button(page, "Drafts")).to_have_count(0)
         assert records(seed) == []
         page.close()
+
+    # Keep the valid backup identical while another tab edits the rejected side.
+    broken = dict(good, json="{", previous=good)
+    records(seed, broken)
+    page = open_page(context)
+    expect(button(page, "Recover draft")).to_be_visible()
+    calibration(page).fill("11")
+    saved(page)
+    button(page, "Show overlay").click()
+    for mutate in (True, False):
+        button(page, "Recover draft").click()
+        with page.expect_event("dialog") as pending:
+            button(page, "Restore").evaluate("node => { setTimeout(() => node.click(), 0); }")
+        dialog = pending.value
+        try:
+            assert dialog.type == "confirm" and "restore this draft" in dialog.message
+            if mutate:
+                records(seed, dict(broken, json="["))
+        finally:
+            dialog.accept()
+        if mutate:
+            expect(page.get_by_text("Could not restore this draft.", exact=False)).to_be_visible()
+            expect(calibration(page)).to_have_value("11")
+            expect(page.locator(".polygon-row")).to_have_count(0)
+            records(seed, broken)  # Positive control with the original record unchanged throughout confirmation.
+    expect(page.get_by_text("Draft restored.", exact=False)).to_be_visible()
+    expect(calibration(page)).to_have_value("")
+    expect(button(page, "Show overlay")).to_have_attribute("aria-pressed", "false")
+    assert download(page, "Save edits") == legacy
+    page.close()
     seed.close()
 
 

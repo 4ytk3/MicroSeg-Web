@@ -452,15 +452,20 @@ function App() {
       await checkDraft(recovery.epoch, draft.record);
       if (!sessionUnchanged(request)) return;
       const current = latest.current[id];
-      if ((dirty(current) || current.sessionRevision > 0) && !confirmDiscard(field, request.image, 'confirmRestore')) {
-        finishSession(request, { key: 'sessionCanceled' });
-        return;
+      if (dirty(current) || current.sessionRevision > 0) {
+        if (!confirmDiscard(field, request.image, 'confirmRestore')) {
+          finishSession(request, { key: 'sessionCanceled' });
+          return;
+        }
+        // Another tab can change the record or consent while the dialog is open.
+        await checkDraft(recovery.epoch, draft.record);
+        if (!sessionUnchanged(request)) return;
       }
       recovery.defer(request.image);
       if (document.activeElement?.getAttribute('popovertarget') === `recovery-${field}`) {
         restoreDraftFocus.current = field;
       }
-      finishSession(request, { key: 'sessionRecovered' }, { ...editor, overlay: current.editor.overlay }, true);
+      finishSession(request, { key: 'sessionRecovered' }, { ...editor, overlay: latest.current[id].editor.overlay }, true);
     } catch {
       if (sessionUnchanged(request)) finishSession(request, { key: 'sessionRecoveryFailed', error: true });
     }
