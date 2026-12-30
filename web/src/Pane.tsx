@@ -4,6 +4,7 @@ import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import { MaskPairControls } from './MaskPairControls';
+import { MaskScoreReview } from './MaskScoreReview';
 import type { Copy } from './copy';
 import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
@@ -45,6 +46,8 @@ type Props = {
   editor: EditorState;
   maskOpacity: number;
   setMaskOpacity: (opacity: number) => void;
+  maskScoreThreshold: string;
+  setMaskScoreThreshold: (threshold: string) => void;
   hidden: ReadonlySet<number>;
   toggleVisibility: (id: number) => void;
   t: Copy;
@@ -101,7 +104,8 @@ export function previewErrorText(error: unknown, t: Copy) {
 }
 
 export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
-  token, suggestionScope, suggestionDisabled, currentSuggestion, maskOpacity, setMaskOpacity }: Props) {
+  token, suggestionScope, suggestionDisabled, currentSuggestion, maskOpacity, setMaskOpacity,
+  maskScoreThreshold, setMaskScoreThreshold }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
@@ -123,6 +127,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const draft = editor.draft;
   const editingEnabled = active && outlineSelectionEnabled;
   const canUseMaskTools = editingEnabled && inspectorVisible && !suggestionDisabled;
+  const supportsMasks = !!image && maskSizeSupported(image.width, image.height);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [statisticsOpen, setStatisticsOpen] = useState(false);
   const [weighting, setWeighting] = useState<ParticleSizeDistribution['weighting']>('count');
@@ -782,7 +787,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <IconButton icon="overlay" label={t.overlay} disabled={!!draft} aria-pressed={editor.overlay}
             onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
           <IconButton icon="suggest" label={t.suggestTools} aria-expanded={suggestionsOpen && inspectorVisible} aria-controls={`suggest-${id}`}
-            disabled={suggestionDisabled || !!draft || !!split || !maskSizeSupported(image.width, image.height)}
+            disabled={suggestionDisabled || !!draft || !!split || !supportsMasks}
             onClick={() => {
               if (suggestionsOpen && inspectorVisible) {
                 tools.cancel();
@@ -895,7 +900,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         <div className="pane-inspection" data-field={id}>
           <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft} splitActive={!!split}
             morphologyEnabled={morphologyEnabled} morph={morph}
-            expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
+            expanded={suggestionsOpen} supportsMasks={supportsMasks}
             opacity={maskOpacity} onOpacityChange={setMaskOpacity}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
           {tools.selected && editor.overlay && <div className="editor-tools" role="group" aria-label={t.splitMask}>
@@ -912,6 +917,10 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           {tools.selected && maskOptions.length > 0 && <MaskPairControls t={t} lang={lang} selected={tools.selected}
             options={maskOptions} other={otherMask} choose={setOtherMaskId} enabled={pairEnabled}
             pair={pair} limit={pairEnabled && pairPreview === 'limit'} preview={previewPair} apply={applyPair} />}
+          {supportsMasks && <MaskScoreReview id={id} t={t} editor={editor}
+            disabled={!canUseMaskTools || !!draft || geometryEditing || !!split}
+            threshold={maskScoreThreshold} setThreshold={setMaskScoreThreshold}
+            select={selected => changeEditor(old => old.selected === selected ? old : { ...old, selected })} />}
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
             statistics={{ open: statisticsOpen, toggle: () => setStatisticsOpen(open => !open),

@@ -303,6 +303,21 @@ footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1p
 .mask-opacity span:last-child { text-align: end; }
 .suggestion-tools { min-width: 0; border: 0; margin: 0; }
 .candidate-controls { display: flex; flex-wrap: wrap; gap: 5px; }
+.candidate-controls button, .mask-score-review button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.mask-score-review { padding: 4px 10px; border-top: 1px solid var(--line); }
+.mask-score-review summary { width: fit-content; padding-block: 4px; cursor: pointer; }
+.mask-score-review summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mask-score-review > div, .mask-score-review label { display: grid; gap: 4px; }
+.mask-score-review label { color: var(--muted); }
+.mask-score-review input {
+  min-width: 0; width: min(100%, 12ch); min-height: 28px;
+  padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--bg); color: var(--ink);
+}
+.mask-score-review ul { display: grid; gap: 4px; margin: 0; padding-inline-start: 18px; }
+.mask-score-review li { min-width: 0; }
+.mask-score-review button { min-height: 28px; text-align: start; }
+.mask-score-review button[aria-pressed="true"] { background: var(--selected); }
 .mask-overlay, .mask-guides { position: absolute; left: 50%; top: 50%; pointer-events: none; }
 .mask-overlay { image-rendering: pixelated; }
 .mask-guides { overflow: visible; z-index: 1; }
