@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { excelWorkbook, ExcelLimitError } from './excel';
 import { canExportImageJRoi, encodeImageJRoi } from './imagej';
 import type { Sample } from './particleSamples';
 import { parseCalibration, type Annotation } from './polygon';
-import { downloadPolygonFile, MaskSizeError, polygonMask } from './polygonDownload';
+import { downloadPolygonFile, MaskSizeError, polygonMask, scaleImage } from './polygonDownload';
 import { polygonCsv } from './polygonExport';
+import type { Preview } from './preview';
+import { presentationBar } from './scaleBar';
 import './polygonExports.css';
 
 const labels = {
@@ -14,6 +16,9 @@ const labels = {
     limit: 'Excel の数値または容量の範囲を超えています。CSV をご利用ください。',
     mask: '選択中のマスク PNG',
     roi: '選択中のポリゴン (.roi)',
+    scale: 'スケールバー付き PNG',
+    scaleHint: '未調整のプレビューの右下に追加',
+    scaleRequired: '有効な校正と 128 × 80 px 以上の画像が必要です。',
     maskFor: (name: string) => `${name} のマスク PNG をダウンロード`,
     error: 'ダウンロードを準備できませんでした。',
     size: 'マスク PNG は 1,600 万画素、各辺 16,384 px までです。',
@@ -24,6 +29,9 @@ const labels = {
     limit: 'Outside Excel’s numeric or size limits. Use CSV instead.',
     mask: 'Selected mask PNG',
     roi: 'Selected polygon (.roi)',
+    scale: 'PNG with scale bar',
+    scaleHint: 'Added at bottom right on the unadjusted preview',
+    scaleRequired: 'Requires valid calibration and an image of at least 128 × 80 px.',
     maskFor: (name: string) => `Download mask PNG for ${name}`,
     error: 'Could not prepare the download.',
     size: 'Mask PNGs are limited to 16 million pixels and 16,384 px per side.',
@@ -35,12 +43,13 @@ type ExportProps = { field: string; lang: string; disabled: boolean };
 type ButtonProps = {
   label: string;
   accessibleName?: string;
+  hint?: string;
   disabled: boolean;
   text: typeof labels.en;
   run: () => void | Promise<void>;
 };
 
-function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProps) {
+function ExportButton({ label, accessibleName, hint, disabled, text, run }: ButtonProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<'size' | 'limit' | 'error' | null>(null);
 
@@ -57,10 +66,33 @@ function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProp
   }
 
   return <div className="polygon-export-control">
-    <button type="button" aria-label={accessibleName} aria-busy={busy} disabled={disabled || busy}
+    <button type="button" aria-label={accessibleName} title={hint} aria-description={hint} aria-busy={busy} disabled={disabled || busy}
       onClick={() => void start()}>{label}</button>
     {error && <span className="polygon-export-error" role="alert">{text[error]}</span>}
   </div>;
+}
+
+export function ScaleImageExport({ field, lang, disabled, image, source, calibration, current }: ExportProps & {
+  image: Preview;
+  source: RefObject<HTMLImageElement | null>;
+  calibration: string;
+  current: () => boolean;
+}) {
+  const text = labels[lang === 'ja' ? 'ja' : 'en'];
+  const scale = parseCalibration(calibration);
+  const bar = presentationBar(image.width, image.height, scale);
+  const revision = useRef(0);
+  // Discard a delayed encoder even if the user switches back to the same calibration.
+  useLayoutEffect(() => () => { revision.current++; }, [image, calibration, disabled]);
+
+  return <ExportButton label={text.scale} text={text} disabled={disabled || !bar}
+    hint={bar ? `${bar.label} · ${text.scaleHint}` : text.scaleRequired}
+    run={async () => {
+      if (!bar || !current()) return;
+      const started = revision.current;
+      const png = await scaleImage(image, source.current, scale);
+      if (revision.current === started && current()) downloadPolygonFile(png, field, undefined, 'scale');
+    }} />;
 }
 
 export function MeasurementExports({ field, lang, disabled, sample }: ExportProps & { sample: Sample }) {

@@ -15,6 +15,7 @@ import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } 
 import { visibleDistribution } from './particleSamples';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
+import { ScaleImageExport } from './PolygonExports';
 import { appendPolygon, editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
@@ -1056,6 +1057,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
             imageJ={{ scope: suggestionScope, disabled: inspectorEditDisabled, current: canEditFromInspector }}
+            scaleImage={<ScaleImageExport key={`${suggestionScope}:${editor.calibration}`} field={id} lang={lang}
+              image={image} source={imageNode} calibration={editor.calibration}
+              disabled={inspectorEditDisabled} current={currentSuggestion} />}
             scaleBar={<ScaleBarCalibration id={id} t={t} lang={lang} image={image} source={imageNode}
               editor={editor} scope={suggestionScope} disabled={inspectorEditDisabled} current={canEditFromInspector}
               apply={(expected, scale) => changeEditor((old, context) =>

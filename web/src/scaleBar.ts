@@ -1,9 +1,22 @@
 import { parseCalibration } from './polygon.ts';
-import { calibratedArea } from './polygonExport.ts';
+import { calibratedArea, maskSizeSupported } from './polygonExport.ts';
 import { MAX_PIXELS } from './preview.ts';
 
 export type ScaleBar = { x: number; y: number; width: number; height: number };
 export type ScaleBarUnit = 'nm' | 'µm';
+
+export function presentationBar(width: number, height: number, scale: number | null) {
+  if (width < 128 || height < 80 || !maskSizeSupported(width, height) || scale === null
+      || calibratedArea(1, scale) === null || calibratedArea(width * height, scale) === null) return null;
+
+  // Round the geometry first so the label describes the pixels we actually paint.
+  const pixels = Math.round(width / 4);
+  const nm = pixels * scale;
+  const unit = nm >= 1000 ? 'µm' : 'nm';
+  const length = Number((unit === 'µm' ? nm / 1000 : nm).toPrecision(5));
+  const value = length < 0.001 || length >= 1e6 ? length.toExponential() : String(length);
+  return { pixels, label: `${value} ${unit}` };
+}
 
 type Run = ScaleBar & { polarity: number };
 const MIN_WIDTH = 12;
