@@ -367,6 +367,16 @@ async def canceled_restore_flow(browser, origin, launch_url, tiff, sidecar, temp
         await rectangle(page, field, 48, 50, 58, 55)
         await calibration.fill("3")
         await csv_export(page, CSV_CURRENT)
+
+        async with page.expect_event("dialog", timeout=5000) as dialog_info:
+            await page.evaluate("() => { setTimeout(() => window.location.reload(), 0); }")
+        dialog = await dialog_info.value
+        dialog_type = dialog.type
+        await dialog.dismiss()
+        check(dialog_type == "beforeunload", "reload with unsaved edits must raise a beforeunload dialog")
+        await expect(calibration).to_have_value("3")
+        await csv_export(page, CSV_CURRENT)
+
         before = await save_edits(page, field)
         check(before != sidecar, "current edits must differ from the restore target")
 
