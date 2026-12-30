@@ -197,3 +197,41 @@ test('a deleted or externally changed draft is left alone and the next edit star
 test('only an explicit opt-in authorizes saving even when the settings row is malformed', () => {
   assert.equal(drafts.canWrite('false', 'false', undefined, undefined), false);
 });
+
+for (const kind of ['NaN timestamp', 'extra field', 'null backup']) {
+  test(`restore and delete compare the whole record including ${kind}`, async () => {
+    const good = await drafts.prepareDraft(image, mixed, crypto.randomUUID());
+    const epoch = crypto.randomUUID();
+    const current = { ...good, json: await encodeSession(image, { ...mixed, calibration: '3' }), previous: good };
+    const stored = kind === 'NaN timestamp' ? { ...current, savedAt: NaN }
+      : kind === 'extra field' ? { ...current, unexpected: { values: [1, null] } }
+      : { ...current, previous: null };
+    const { offers } = await drafts.inspectDrafts(image, [stored]);
+    assert.equal(offers.length, 1);
+    const [{ record, version }] = offers;
+    const editor = await drafts.restoreDraft(version, image);
+    assert.equal(editor.calibration, kind === 'null backup' ? '3' : '2');
+    assert.ok(drafts.sameDraft(record, structuredClone(stored)));
+    assert.ok(drafts.canWrite(epoch, epoch, record, structuredClone(stored)));
+
+    const changes = [{ ...stored, json: '{}' }, { ...stored, savedAt: null },
+      { ...stored, previous: undefined }, { ...stored, previous: { ...good, json: 'changed' } },
+      { ...stored, unexpected: { values: [1, NaN] } }];
+    const removed = structuredClone(stored);
+    delete removed[kind === 'extra field' ? 'unexpected' : 'previous'];
+    for (const mutation of [...changes, removed]) {
+      assert.equal(drafts.sameDraft(record, mutation), false);
+      assert.equal(drafts.canWrite(epoch, epoch, record, mutation), false);
+    }
+  });
+}
+
+test('malformed rows cannot hide a valid candidate or pass the guard as empty objects', async () => {
+  const good = await drafts.prepareDraft(image, mixed, crypto.randomUUID());
+  const result = await drafts.inspectDrafts(image, [null, [], {}, good]);
+  assert.equal(result.damaged, true);
+  assert.deepEqual(result.offers.map(item => item.version), [good]);
+  assert.equal(drafts.sameDraft({}, {}), false);
+  assert.equal(drafts.sameDraft({ ...good, previous: null }, good), false);
+  assert.equal(drafts.sameDraft({ ...good, previous: {} }, { ...good, previous: new Date() }), false);
+});

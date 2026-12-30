@@ -41,15 +41,40 @@ function latest({ previous, ...version }: Draft) {
   return version;
 }
 
-function sameVersion(expected: Version, actual: Version) {
-  return Object.keys(actual).length === 4 && actual.id === expected.id && actual.image === expected.image
-    && actual.savedAt === expected.savedAt && actual.json === expected.json;
-}
-
+// Session validation applies to the offered version. The optimistic check must
+// instead cover every stored field, even on the side that failed validation.
+// JSON serialization would conflate NaN with null and drop undefined keys.
 export function sameDraft(expected: Draft, actual: Draft | undefined) {
-  if (!actual || !sameVersion(expected, latest(actual))) return false;
-  return expected.previous ? !!actual.previous && sameVersion(expected.previous, actual.previous)
-    : !Object.hasOwn(actual, 'previous');
+  if (!expected || !actual || typeof expected.id !== 'string' || !expected.id) return false;
+  const pending: [unknown, unknown][] = [[expected, actual]];
+  const seen = new Map<object, object>();
+  const matched = new Set<object>();
+  while (pending.length) {
+    const [left, right] = pending.pop()!;
+    if (!left || typeof left !== 'object' || !right || typeof right !== 'object') {
+      if (!Object.is(left, right)) return false;
+      continue;
+    }
+    // Compare plain structured data only. Fail closed on opaque objects with
+    // internal state (e.g. a Map with no enumerable keys).
+    const prototype = Object.getPrototypeOf(left);
+    if (prototype !== Object.getPrototypeOf(right)
+      || (prototype !== Object.prototype && prototype !== Array.prototype)) return false;
+    if (seen.has(left)) {
+      if (seen.get(left) !== right) return false;
+      continue;
+    }
+    if (matched.has(right)) return false;
+    seen.set(left, right);
+    matched.add(right);
+    const keys = Object.getOwnPropertyNames(left);
+    if (keys.length !== Object.getOwnPropertyNames(right).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(right, key)) return false;
+      pending.push([Reflect.get(left, key), Reflect.get(right, key)]);
+    }
+  }
+  return true;
 }
 
 // Each opening owns a fresh branch. Never adopt a record found during lookup.
@@ -113,6 +138,10 @@ export async function inspectDrafts(image: Preview, records: Draft[], key?: stri
   const expected = key ?? await draftKey(image);
   let damaged = false;
   for (const record of records) {
+    if (!record || typeof record.id !== 'string' || !record.id || record.image !== expected) {
+      damaged = true;
+      continue;
+    }
     // Offer a validated fallback without repairing or claiming the stored row.
     for (const version of [latest(record), record.previous]) {
       if (!version || version.id !== record.id) continue;
@@ -134,5 +163,5 @@ export function validConsent(value: unknown): value is string {
 }
 
 export function canWrite(epoch: string, enabled: unknown, previous: Draft | undefined, stored: Draft | undefined) {
-  return validConsent(epoch) && enabled === epoch && (previous ? sameDraft(previous, stored) : stored === undefined);
+  return validConsent(epoch) && enabled === epoch && (previous === undefined ? stored === undefined : sameDraft(previous, stored));
 }

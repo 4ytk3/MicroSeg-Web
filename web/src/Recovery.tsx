@@ -9,6 +9,8 @@ const labels = {
     limits: '元画像・名前・パス・トークンは保存せず、外部送信もしません。未確定の操作や書き込み完了後の変更は復旧できません。JSON も手動で保存してください。',
     clear: '下書きをすべて削除', confirmClear: 'このオリジンの全画像の下書きを削除しますか？',
     cleared: '下書きを削除しました。', unavailable: '下書きの保存領域を利用できません。手動で JSON を保存してください。',
+    disableFailed: '下書きの保存をオフにできませんでした。このタブでは一時停止中です。別のタブや再読み込み後は保存される場合があります。',
+    retryDisable: 'もう一度オフにする',
     settingsFailed: '下書きの設定変更または削除に失敗しました。設定を開き直して確認し、手動で JSON を保存してください。',
     damaged: '読み込めない下書きがあります。破損した版はそのまま残しています。',
     quota: '空き容量が不足しています。下書きを保存できません。手動で JSON を保存してください。',
@@ -23,6 +25,8 @@ const labels = {
     limits: 'Drafts omit the image, filename, path and token. Nothing is sent out. Unfinished work and changes since the last completed write may be lost. Save JSON manually too.',
     clear: 'Delete all drafts', confirmClear: 'Delete drafts for all images on this origin?',
     cleared: 'Drafts deleted.', unavailable: 'Draft storage unavailable. Save JSON manually.',
+    disableFailed: 'Could not turn off drafts. Saving is paused in this tab. Other tabs or a reload may still save drafts.',
+    retryDisable: 'Retry turning off',
     settingsFailed: 'Could not update draft settings or delete drafts. Check settings after reopening. Save JSON manually.',
     damaged: 'Some drafts are damaged and have been left untouched.',
     quota: 'Storage full. Draft not saved. Save JSON manually.',
@@ -37,19 +41,25 @@ type Lang = keyof typeof labels;
 
 export function RecoverySettings({ lang, recovery }: { lang: Lang; recovery: ReturnType<typeof useDrafts> }) {
   const t = labels[lang];
-  const { epoch, busy, configure, message } = recovery;
+  const { persisted, paused, busy, configure, notice } = recovery;
   return <section className="recovery-settings">
     <label>
-      <input type="checkbox" aria-describedby="draft-privacy" checked={!!epoch} disabled={busy}
+      <input type="checkbox" checked={!!persisted} disabled={busy || (paused && !persisted)}
+        ref={node => { if (node) node.indeterminate = persisted === undefined; }}
+        aria-describedby={paused ? 'draft-warning draft-privacy' : 'draft-privacy'}
         onChange={event => void configure(event.currentTarget.checked)} />
       {t.enable}
     </label>
+    {paused && <>
+      <span id="draft-warning" className="error" role="alert">{t.disableFailed}</span>
+      <button disabled={busy} aria-describedby="draft-warning" onClick={() => void configure(false)}>{t.retryDisable}</button>
+    </>}
     <div id="draft-privacy"><p>{t.privacy}</p><p>{t.limits}</p></div>
     <button disabled={busy} onClick={() => {
-      if (window.confirm(t.confirmClear)) void configure(!!epoch, true);
+      if (window.confirm(t.confirmClear)) void configure(!!persisted, true);
     }}>{t.clear}</button>
-    {message === 'cleared' && <span role="status">{t.cleared}</span>}
-    {message && message !== 'cleared' && <span className="error" role="alert">{t[message]}</span>}
+    {notice === 'cleared' && <span role="status">{t.cleared}</span>}
+    {notice && notice !== 'cleared' && <span className="error" role="alert">{t[notice]}</span>}
   </section>;
 }
 

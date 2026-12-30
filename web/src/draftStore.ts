@@ -79,12 +79,15 @@ export async function findDrafts(image: Preview) {
   return inspectDrafts(image, records, key);
 }
 
+async function requireUnchanged(store: IDBObjectStore, settings: IDBObjectStore, epoch: string, draft: Draft) {
+  if (!validConsent(epoch) || await result(settings.get(setting)) !== epoch
+    || !sameDraft(draft, await result(store.get(draft.id)))) {
+    throw new DraftConflict();
+  }
+}
+
 export function checkDraft(epoch: string, draft: Draft) {
-  return transaction('readonly', async (store, settings) => {
-    if (await result(settings.get(setting)) !== epoch || !sameDraft(draft, await result(store.get(draft.id)))) {
-      throw new Error('Draft changed');
-    }
-  });
+  return transaction('readonly', (store, settings) => requireUnchanged(store, settings, epoch, draft));
 }
 
 export function writeDraft(epoch: string, draft: Draft, previous: Draft | undefined, current: () => boolean) {
@@ -99,9 +102,7 @@ export function writeDraft(epoch: string, draft: Draft, previous: Draft | undefi
 
 export function deleteDraft(epoch: string, draft: Draft) {
   return transaction('readwrite', async (store, settings) => {
-    if (!canWrite(epoch, await result(settings.get(setting)), draft, await result(store.get(draft.id)))) {
-      throw new Error('Draft changed');
-    }
+    await requireUnchanged(store, settings, epoch, draft);
     await result(store.delete(draft.id));
   });
 }

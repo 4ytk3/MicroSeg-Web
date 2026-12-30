@@ -424,6 +424,146 @@ def edges(context, legacy):
     assert json.loads(download(denied, "Save edits"))["calibration"] == 9
 
 
+def failed_disable(context):
+    page = open_page(context, OTHER)
+    enable(page, True)
+    other = open_page(context, OTHER)
+    enable(other, True)
+    page.bring_to_front()
+    before = records(page)
+    # Abort a real transaction after deletion has succeeded at the request level.
+    page.evaluate("""() => {
+        const proto = IDBObjectStore.prototype;
+        const remove = proto.delete, get = proto.get;
+        proto.delete = function(key) {
+            const request = remove.call(this, key);
+            if (this.name === 'settings' && key === 'enabled') {
+                proto.delete = remove;
+                request.addEventListener('success', () => this.transaction.abort());
+                proto.get = function(key) {
+                    if (this.name === 'settings' && key === 'enabled') {
+                        window.readAfterAbort = true;
+                        proto.get = get;
+                    }
+                    return get.call(this, key);
+                };
+            }
+            return request;
+        };
+    }""")
+    calibration(page).fill("11")
+    button(page, "Settings").press("Enter")
+    toggle = page.get_by_role("checkbox", name="Save recovery drafts")
+    toggle.press("Space")
+    warning = page.locator(".recovery-settings").get_by_role("alert")
+    expect(warning).to_contain_text("Other tabs or a reload may still save")
+    expect(toggle).to_be_checked()
+    assert page.evaluate("window.readAfterAbort === true")
+    page.keyboard.press("Escape")
+    expect(page.locator(".pane-details").get_by_role("alert")).to_contain_text("paused")
+    setting(page, "JA")
+    expect(page.locator(".pane-details").get_by_role("alert")).to_contain_text("別のタブ")
+    setting(page, "EN")
+    page.wait_for_timeout(900)
+    assert records(page) == before
+
+    # A failed change leaves the original opt-in in force elsewhere, including after reload.
+    other.bring_to_front()
+    calibration(other).fill("12")
+    saved(other)
+    other.once("dialog", lambda dialog: dialog.accept())
+    other.reload()
+    button(other, "Settings").press("Enter")
+    expect(other.get_by_role("checkbox", name="Save recovery drafts")).to_be_checked()
+    other.keyboard.press("Escape")
+    choose(other, "Open image", OTHER)
+    expect(button(other, "Recover draft")).to_be_visible()
+    calibration(other).fill("13")
+    saved(other)
+    persisted = records(other)
+    assert sorted(json.loads(row["json"])["calibration"] for row in persisted if row not in before) == [12, 13]
+
+    other.evaluate("""() => {
+        const channel = new BroadcastChannel('microseg.recovery');
+        channel.postMessage('settings');
+        channel.close();
+    }""")
+    page.bring_to_front()
+    page.evaluate("""() => {
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('pageshow'));
+    }""")
+    page.wait_for_timeout(250)
+    calibration(page).fill("14")
+    page.wait_for_timeout(900)
+    assert records(page) == persisted
+    button(page, "Settings").press("Enter")
+    expect(warning).to_contain_text("Other tabs or a reload may still save")
+    button(page, "Retry turning off").press("Enter")
+    expect(toggle).to_be_enabled()
+    expect(toggle).not_to_be_checked()
+    expect(warning).to_have_count(0)
+    page.keyboard.press("Escape")
+    button(other, "Settings").press("Enter")
+    expect(other.get_by_role("checkbox", name="Save recovery drafts")).not_to_be_checked()
+    other.keyboard.press("Escape")
+    calibration(page).fill("15")
+    calibration(other).fill("16")
+    page.wait_for_timeout(1000)
+    assert records(page) == persisted
+    other.close()
+    page.close()
+
+
+def malformed_records(context, legacy):
+    seed = open_page(context, OTHER)
+    enable(seed, True)
+    button(seed, "Settings").click()
+    seed.once("dialog", lambda d: d.accept())
+    button(seed, "Delete all drafts").click()
+    expect(seed.get_by_text("Drafts deleted.", exact=True)).to_be_visible()
+    seed.keyboard.press("Escape")
+    doc = json.loads(legacy)
+    image = doc["image"]
+    good = {"id": "fixture", "image": f'{image["width"]}x{image["height"]}:{image["sha256"]}',
+            "savedAt": 1700000000000, "json": legacy.decode()}
+    for broken, change in [
+        (dict(good, savedAt=float("nan"), previous=good), {"savedAt": None}),
+        (dict(good, extra={"flag": 1}, previous=good), {"extra": {"flag": 2}}),
+        (dict(good, previous=None), {"previous": "changed"}),
+    ]:
+        records(seed, broken)
+        page = open_page(context)
+        expect(button(page, "Recover draft")).to_be_visible()
+        # Mutate only the rejected side after lookup. Both actions must refuse.
+        changed = {**broken, **change}
+        records(seed, changed)
+        button(page, "Recover draft").click()
+        button(page, "Restore").click()
+        expect(page.get_by_text("Could not restore this draft.", exact=False)).to_be_visible()
+        expect(page.locator(".polygon-row")).to_have_count(0)
+        button(page, "Recover draft").click()
+        page.once("dialog", lambda d: d.accept())
+        button(page, "Delete draft").click()
+        expect(page.get_by_text("Draft storage unavailable.", exact=False)).to_be_visible()
+        assert records(seed) == [changed]
+        page.close()
+
+        records(seed, broken)
+        page = open_page(context)
+        button(page, "Recover draft").click()
+        button(page, "Restore").click()
+        expect(page.locator(".selection-measurement strong")).to_have_text("55 px²")
+        assert download(page, "Save edits") == legacy
+        button(page, "Drafts").click()
+        page.once("dialog", lambda d: d.accept())
+        button(page, "Delete draft").click()
+        expect(button(page, "Drafts")).to_have_count(0)
+        assert records(seed) == []
+        page.close()
+    seed.close()
+
+
 def run():
     errors = []
     with TemporaryDirectory(prefix="microseg-recovery-") as profile, sync_playwright() as pw:
@@ -448,6 +588,8 @@ def run():
         try:
             after_crash(second, baseline, legacy)
             edges(second, legacy)
+            failed_disable(second)
+            malformed_records(second, legacy)
             assert not errors, errors
         finally:
             second.close()

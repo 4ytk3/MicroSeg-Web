@@ -15,9 +15,15 @@ export type DraftView = {
 };
 
 export function useDrafts(fields: Record<number, Field>) {
-  const [epoch, setEpoch] = useState<string | null>(null);
+  // A failed disable can leave consent on disk. Refreshing that value must
+  // never release this tab's pause. Only an explicit retry can do that.
+  const [persisted, setPersisted] = useState<string | null | undefined>(null);
+  const [paused, setPaused] = useState(false);
+  const changing = useRef(false);
   const [busy, setBusy] = useState(true);
-  const [message, setMessage] = useState<'unavailable' | 'settingsFailed' | 'cleared'>();
+  const [notice, setNotice] = useState<'unavailable' | 'settingsFailed' | 'cleared'>();
+  const epoch = busy || paused ? null : persisted ?? null;
+  const message = paused ? 'disableFailed' as const : notice;
   const [views, setViews] = useState(new Map<Preview, DraftView>());
   const trackers = useRef(new Map<Preview, Tracker>());
   const channel = useRef<BroadcastChannel | null>(null);
@@ -25,17 +31,18 @@ export function useDrafts(fields: Record<number, Field>) {
 
   useEffect(() => {
     async function sync() {
+      if (changing.current) return;
       const request = ++sequence.current;
       try {
         const enabled = await readConsent();
         if (request === sequence.current) {
-          setEpoch(enabled);
-          setMessage(undefined);
+          setPersisted(enabled);
+          setNotice(undefined);
         }
       } catch {
         if (request === sequence.current) {
-          setEpoch(null);
-          setMessage('unavailable');
+          setPersisted(undefined);
+          setNotice('unavailable');
         }
       } finally {
         if (request === sequence.current) setBusy(false);
@@ -55,20 +62,30 @@ export function useDrafts(fields: Record<number, Field>) {
   }, []);
 
   async function configure(enabled: boolean, clear = false) {
+    if (changing.current) return;
+    changing.current = true;
     const request = ++sequence.current;
+    for (const { writer } of trackers.current.values()) writer.cancel();
     setBusy(true);
-    setMessage(undefined);
-    if (!enabled || clear) setEpoch(null);
+    setNotice(undefined);
     try {
       const next = await changeConsent(enabled, clear);
       if (request === sequence.current) {
-        setEpoch(next);
-        if (clear) setMessage('cleared');
+        setPersisted(next);
+        if (!clear) setPaused(false);
+        if (clear) setNotice('cleared');
       }
-      channel.current?.postMessage('settings');
+      try { channel.current?.postMessage('settings'); } catch { /* Consent is already committed. */ }
     } catch {
-      if (request === sequence.current) setMessage('settingsFailed');
+      if (!enabled && !clear) {
+        const actual = await readConsent().catch(() => undefined);
+        if (request === sequence.current) {
+          setPersisted(actual);
+          setPaused(true);
+        }
+      } else if (request === sequence.current) setNotice('settingsFailed');
     } finally {
+      changing.current = false;
       if (request === sequence.current) setBusy(false);
     }
   }
@@ -147,5 +164,5 @@ export function useDrafts(fields: Record<number, Field>) {
     update(image, { later: true });
   }
 
-  return { epoch, busy, message, configure, views, remove, defer };
+  return { epoch, persisted, paused, busy, notice, message, configure, views, remove, defer };
 }
