@@ -98,6 +98,7 @@ python3 -B test/occupancy.py
 python3 -B test/fractal.py
 python3 -B test/periodicity.py
 python3 -B test/roi.py
+python3 -B test/samples.py
 ```
 
 合成 PNG とマスク・ポリゴンを含む v2 JSON を使い、形状指標、D10・D50・D90、ヒストグラムと累積分布、キーボードでの強調と解除を照合します。非表示・除外・空・同径・近接した粒径・無効な校正、ブラシ操作と画像切り替え、狭い画面も確認します。強調の前後でセッション JSON、CSV、PNG と未保存状態を比較します。成功時は `PASS synthetic particle statistics` を表示します。
@@ -115,6 +116,8 @@ python3 -B test/roi.py
 `periodicity.py` は[粒子の周期性](particle-size-statistics.md#粒子の周期性)を日英のキーボード操作と 320 px 幅で確認します。重なりのある合成縞の X 方向 4 px（8 nm）、Y 方向 3 px（6 nm）と強度、2 px 周期、一定の投影、空集合を照合します。校正・非表示・除外・ブラシ確定・Undo／Redo・再読み込み・画像変更時の失効と、計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic particle periodicity` を表示します。
 
 `roi.py` は[ROI 解析](particle-size-statistics.md#roi-解析)を日英のキーボード操作と 320 px 幅で確認します。除外した穴あきマスクで交差 2 件、4 / 8 px²（50%）、2 nm/px で 16 / 32 nm² を照合します。縦長ポリゴンへの選択変更、非表示・除外、未選択・空、校正の変更、ブラシ確定、Undo／Redo、セッション・画像の差し替えと、計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic ROI analysis` を表示します。
+
+`samples.py` は[画像別比較](particle-size-statistics.md#画像別比較)を日英のキーボード操作と 320 px 幅で確認します。同名で異なる合成画像の n、個数・面積重みの分位点、基準を入れ替えた D50 の差を照合します。別名の重複、空の画像、単位混在、非表示・除外・ブラシ編集・Undo／Redo、読み取り中の校正変更、再読み込みと画像切り替え、比較前後の JSON・CSV・PNG と履歴・未保存状態も検査します。成功時は `PASS synthetic particle samples` を表示します。
 
 ### 選択マスクの膨張・収縮と穴埋め
 

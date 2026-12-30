@@ -7,6 +7,7 @@ import { Filmstrip } from './Filmstrip';
 import { IconButton } from './IconButton';
 import { hasOpenPopover, isSpace, type HeldSpace, type WheelMode } from './navigation';
 import { Pane, previewErrorText, type FileFeedback } from './Pane';
+import { OpenSamples } from './ParticleStatisticsPanel';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
 import { downloadSession, encodeSession, loadSession, sessionVersion, SessionError } from './session';
@@ -107,6 +108,12 @@ function App() {
     ? fields.find(field => state[panes[field]].image) ?? active : active;
   const selectedId = panes[selected];
   const loaded = Object.keys(state).map(Number).filter(id => !!state[id].image);
+  const samples = loaded.map(id => {
+    const { image, editor, hidden } = state[id];
+    return { id, file: image!.file, polygons: editor.polygons, calibration: editor.calibration, hidden };
+  });
+  const samplesBusy = adding > 0 || Object.values(state).some(field =>
+    field.pending || field.sessionBusy || field.geometryEditing || field.editor.draft !== null);
   const showStrip = loaded.length >= 2 && stripOpen && !focused;
   const showFieldSwitch = layout === 'focus' && loaded.length === 2 && bothLoaded;
   useLayoutEffect(() => { activate(selected); }, [selected]);
@@ -619,6 +626,7 @@ function App() {
         <div className={`workspace ${layout}`} data-inspector={showInspector}
           style={{ '--inspector-width': `${inspectorWidth}px` } as CSSProperties}>
           <div className="tool-rail" ref={setRail} role="group" aria-label={t.tools} hidden={focused} />
+          <OpenSamples value={{ images: samples, reference: selectedId, busy: samplesBusy }}>
           <div className="panes" role="region" aria-label={t.views}>
             {(layout === 'focus' ? [selected] : fields).map(id => {
               const imageId = panes[id];
@@ -677,6 +685,7 @@ function App() {
               </div>;
             })}
           </div>
+          </OpenSamples>
           <Filmstrip open={showStrip} items={loaded.map(id => ({ id, image: state[id].image! }))} panes={panes} selected={selected}
             compare={layout === 'compare'} select={selectImage} t={t} />
           <aside id="studio-inspector" className="inspector" aria-labelledby="inspector-title" aria-description={`${t.field} ${selected}`} hidden={!showInspector}>

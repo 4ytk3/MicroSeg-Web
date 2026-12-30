@@ -12,9 +12,10 @@ import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
 import { applyMaskSplit, isCurrentMaskSplit, isMaskSplitSeed, splitMask, type MaskSplitError, type MaskSplitParts } from './maskSplit';
 import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
-import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics';
+import { visibleDistribution } from './particleSamples';
+import type { ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
-import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
+import { editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { usePreviewTiles } from './previewTiles';
@@ -142,10 +143,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const [weighting, setWeighting] = useState<ParticleSizeDistribution['weighting']>('count');
   const [bin, setBin] = useState<ParticleSizeDistribution['histogram'][number] | null>(null);
   const showStatistics = statisticsOpen && !!inspector && !!image;
-  const distribution = useMemo(() => showStatistics ? particleSizeDistribution(
-    editor.polygons.filter(item => !hidden.has(item.id)),
-    { scale: parseCalibration(editor.calibration), weighting, binCount: 6 },
-  ) : null, [showStatistics, editor.polygons, editor.calibration, hidden, weighting]);
+  const distribution = useMemo(() => showStatistics ? visibleDistribution({
+    polygons: editor.polygons, calibration: editor.calibration, hidden,
+  }, weighting) : null, [showStatistics, editor.polygons, editor.calibration, hidden, weighting]);
   const canHighlight = !draft && !geometryEditing;
   const activeBin = canHighlight && bin && distribution?.histogram.includes(bin) ? bin : null;
   const highlighted = useMemo(() => activeBin ? new Set(activeBin.ids) : null, [activeBin]);
