@@ -1,4 +1,5 @@
 import type { Copy } from './copy';
+import type { MaskMorphology } from './maskMorphology';
 import { MAX_POINTS, models, type Model } from './suggest';
 import type { MaskTool, useMaskTools } from './useMaskTools';
 
@@ -7,12 +8,16 @@ type Props = {
   t: Copy;
   tools: ReturnType<typeof useMaskTools>;
   disabled: boolean;
+  morphologyEnabled: boolean;
+  morph: (operation: MaskMorphology) => void;
   expanded: boolean;
   supportsMasks: boolean;
   focusImage: () => void;
 };
 
-export function MaskControls({ id, t, tools, disabled, expanded, supportsMasks, focusImage }: Props) {
+const morphology = ['dilate', 'erode', 'fillHoles'] as const;
+
+export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph, expanded, supportsMasks, focusImage }: Props) {
   const { tool, feedback, candidates, accepted, cursor } = tools;
   const messages = {
     sending: t.suggestSending, unavailable: t.suggestUnavailable, busy: t.suggestBusy,
@@ -33,6 +38,8 @@ export function MaskControls({ id, t, tools, disabled, expanded, supportsMasks, 
   return <div className="mask-controls">
     <div className="editor-tools" role="group" aria-label={t.maskTools}>
       {tools.selected && !disabled && brushTools.map(toolButton)}
+      {tools.selected && morphology.map(operation => <button type="button" key={operation} disabled={!morphologyEnabled}
+        onClick={() => morph(operation)}>{t[operation]}</button>)}
       {brush && <button onClick={tools.cancel}>{t.stopBrush}</button>}
       {brush && <p className="drawing-help">{t.brushKeys}</p>}
       {!supportsMasks && <p className="drawing-help">{t.maskDimensions}</p>}
