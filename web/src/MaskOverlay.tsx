@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
 import type { EditableMask } from './editableMask';
 import { MaskRaster, type MaskLayer } from './maskRaster';
-import type { EditorState } from './polygon';
+import type { MaskSplitParts } from './maskSplit';
+import type { EditorState, Point } from './polygon';
 import type { Preview } from './preview';
 import type { useMaskTools } from './useMaskTools';
 
@@ -15,6 +16,7 @@ type Props = {
   highlighted: ReadonlySet<number> | null;
   opacity: number;
   overlap?: EditableMask | null;
+  split?: { cursor: Point; first?: Point; preview?: { second: Point; parts: MaskSplitParts } } | null;
 };
 
 const colors = {
@@ -26,14 +28,17 @@ const colors = {
   excluded: [185, 185, 185, 85],
   highlighted: [160, 180, 255, 190],
   selectedHighlighted: [181, 195, 255, 225],
+  splitFirst: [134, 166, 255, 220],
+  splitSecond: [255, 180, 92, 220],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity, overlap }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity, overlap, split }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
   const { points, box, cursor, tool, candidates, candidate, show, stroke } = tools;
   const proposal = show ? candidates[candidate] : undefined;
+  const parts = split?.preview?.parts;
   const brushing = tool === 'addPixel' || tool === 'removePixel';
   const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item && !hidden.has(item.id))) || (brushing && tools.selected));
   // The raster cache compares color references when deciding which tiles to redraw.
@@ -59,7 +64,8 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
     const layers: MaskLayer[] = [];
     const remaining: MaskLayer[] = [];
     if (proposal) layers.push({ mask: proposal, color: colors.proposal });
-    if ((overlay || brushing) && tools.selected) {
+    if (parts) layers.push({ mask: parts[1], color: colors.splitSecond });
+    if (!parts && (overlay || brushing) && tools.selected) {
       const activeStroke = stroke?.target === tools.selected ? stroke : undefined;
       const selectedHighlighted = overlay && !tools.selected.excluded && highlighted?.has(tools.selected.id);
       const selectedColors = brushing ? colors : fills;
@@ -81,17 +87,27 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
       }
     }
     layers.push(...remaining);
-    raster.current.renderer.render(layers, overlap ? { mask: overlap, color: colors.overlap } : undefined);
-  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted, fills, overlap]);
+    const foreground = parts ? { mask: parts[0], color: colors.splitFirst }
+      : overlap ? { mask: overlap, color: colors.overlap } : undefined;
+    raster.current.renderer.render(layers, foreground);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted, fills, overlap, parts]);
+
+  const editCursor = split ? (split.preview ? null : split.cursor) : tool ? cursor : null;
 
   return <>
     {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}
-    {(points.length > 0 || box || (cursor && tool)) &&
+    {(points.length > 0 || box || editCursor || split?.first) &&
       <svg aria-hidden="true" className="mask-guides" style={style} viewBox={`0 0 ${width} ${height}`}>
         {box && <rect className="prompt-box" x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]} />}
         {points.map(([x, y, label], i) => <circle key={i} className={label ? 'prompt-positive' : 'prompt-negative'}
           cx={x + .5} cy={y + .5} r={4 / scale} />)}
-        {cursor && tool && <rect className="mask-cursor" x={cursor.x} y={cursor.y} width={1} height={1} />}
+        {editCursor && <rect className="mask-cursor" x={editCursor.x} y={editCursor.y} width={1} height={1} />}
+        {[split?.first, split?.preview?.second].map((point, index) => point && (
+          <g key={index} transform={`translate(${point.x + .5} ${point.y + .5}) scale(${1 / scale})`}>
+            <circle r="7" fill={`rgb(${(index ? colors.splitSecond : colors.splitFirst).slice(0, 3).join(' ')})`} stroke="#172030" />
+            <text textAnchor="middle" y="3.5" fontSize="10" fill="#172030">{index ? 'B' : 'A'}</text>
+          </g>
+        ))}
       </svg>}
   </>;
 }
