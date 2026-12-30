@@ -3,12 +3,14 @@ import { createPortal } from 'react-dom';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
+import { MaskPairControls } from './MaskPairControls';
 import type { Copy } from './copy';
 import type { MaskMorphology } from './maskMorphology';
+import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
 import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
 import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
-import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
+import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
@@ -20,6 +22,8 @@ export type FileFeedback = {
   pending?: boolean;
   error?: unknown;
 };
+
+type EditContext = { hidden: ReadonlySet<number>; geometryEditing?: boolean };
 
 type Props = {
   id: 'A' | 'B';
@@ -57,7 +61,7 @@ type Props = {
   fileFeedback: FileFeedback;
   update: (change: (view: Transform) => Transform) => void;
   geometryActivity: (active: boolean) => void;
-  changeEditor: (change: (editor: EditorState) => EditorState) => void;
+  changeEditor: (change: (editor: EditorState, context: EditContext) => EditorState) => void;
 };
 
 type Drag = { pointer: number } & (
@@ -129,6 +133,49 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
     editor, hidden, change: changeEditor, strokeActivity: geometryActivity });
   const morphologyEnabled = canUseMaskTools && !geometryEditing && tools.canMorph;
+  const [otherMaskId, setOtherMaskId] = useState<number | null>(null);
+  const [pairPreview, setPairPreview] = useState<MaskPairPreview | 'limit' | null>(null);
+  const maskOptions = editor.overlay && tools.selected ? editor.polygons.filter((item): item is MaskAnnotation =>
+    'mask' in item && item.id !== editor.selected && !hidden.has(item.id)) : [];
+  const otherMask = maskOptions.find(item => item.id === otherMaskId);
+  const pairEnabled = morphologyEnabled && !tools.tool;
+  const pair = pairEnabled && pairPreview && pairPreview !== 'limit' && pairPreview.other === otherMask
+    && isCurrentMaskPair(editor, hidden, pairPreview) ? pairPreview : null;
+
+  useLayoutEffect(() => {
+    setOtherMaskId(null);
+  }, [editor.selected, editor.overlay, suggestionScope]);
+
+  useLayoutEffect(() => {
+    if (!otherMask) setOtherMaskId(null);
+    setPairPreview(null);
+  }, [otherMask, tools.selected, pairEnabled, suggestionScope]);
+
+  function previewPair() {
+    if (!image || !otherMask || !canUsePair()) return;
+    setPairPreview(pair ? null : previewMaskPair(editor, hidden, image, otherMask.id));
+  }
+
+  function canUsePair() {
+    return pairEnabled && currentSuggestion() && !drag.current && !tools.gesture.current && !hasOpenPopover();
+  }
+
+  function applyPair(operation: MaskPairOperation) {
+    if (!pair || !canUsePair()) return false;
+    let applied = false;
+    changeEditor((old, context) => {
+      if (context.geometryEditing) return old;
+      const next = applyMaskPair(old, context.hidden, pair, operation);
+      if (!next) {
+        setPairPreview('limit');
+        return old;
+      }
+      applied = next !== old;
+      return next;
+    });
+    if (applied && operation === 'merge' && maskOptions.length === 1) viewport.current?.focus({ preventScroll: true });
+    return applied;
+  }
 
   function morph(operation: MaskMorphology) {
     if (morphologyEnabled && !drag.current && !hasOpenPopover()) tools.morph(operation);
@@ -258,9 +305,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     };
   }, [heldSpace, scale, update, wheelMode]);
 
-  function changeEditor(change: (old: EditorState) => EditorState) {
-    updateEditor(old => {
-      const next = change(old);
+  function changeEditor(change: (old: EditorState, context: EditContext) => EditorState) {
+    updateEditor((old, context) => {
+      const next = change(old, context);
       if (old.polygons === next.polygons || !image) return next;
       const allowed = preservesSessionGeometry(image, old, next);
       setPolygonWarning(allowed ? null : { key: 'geometrySessionLimit' });
@@ -647,7 +694,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <>
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
-              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted} opacity={maskOpacity} />}
+              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
+              opacity={maskOpacity} overlap={pair?.overlap} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
@@ -730,6 +778,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
             opacity={maskOpacity} onOpacityChange={setMaskOpacity}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
+          {tools.selected && maskOptions.length > 0 && <MaskPairControls t={t} lang={lang} selected={tools.selected}
+            options={maskOptions} other={otherMask} choose={setOtherMaskId} enabled={pairEnabled}
+            pair={pair} limit={pairEnabled && pairPreview === 'limit'} preview={previewPair} apply={applyPair} />}
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
             statistics={{ open: statisticsOpen, toggle: () => setStatisticsOpen(open => !open),

@@ -651,7 +651,10 @@ function App() {
                     restore={offer => void recover(id, imageId, offer)}
                     remove={record => void recovery.remove(pane.image!, record)} />}
                   fileBusy={!!pane.pending || !!pane.sessionBusy} geometryEditing={!!pane.geometryEditing} fileFeedback={pane}
-                  changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
+                  changeEditor={change => changePane(previous => {
+                    const editor = change(previous.editor, previous);
+                    return editor === previous.editor ? previous : { ...previous, editor };
+                  })}
                   geometryActivity={editing => changePane(previous => ({
                     ...previous, geometryEditing: editing, editor: editing ? { ...previous.editor } : previous.editor,
                   }))}

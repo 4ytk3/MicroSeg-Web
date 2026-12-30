@@ -34,6 +34,7 @@ function compositeTile(frame: ImageData, targetX: number, targetY: number, width
 
 export class MaskRaster {
   private previous?: MaskLayer[];
+  private hadForeground = false;
   private readonly tile: ImageData;
   private readonly context: CanvasRenderingContext2D;
   private readonly width: number;
@@ -46,26 +47,35 @@ export class MaskRaster {
     this.tile = context.createImageData(TILE_SIZE, TILE_SIZE);
   }
 
-  render(layers: MaskLayer[]) {
+  render(layers: MaskLayer[], foreground?: MaskLayer) {
     const { context, width, height } = this;
+    if (foreground) layers = [foreground, ...layers];
     const dirty = this.dirtyTiles(layers);
     if (dirty === null) {
-      const frame = context.createImageData(width, height);
-      for (let y = 0; y < height; y += TILE_SIZE) {
-        for (let x = 0; x < width; x += TILE_SIZE) {
-          compositeTile(frame, x, y, width, height, x / TILE_SIZE, y / TILE_SIZE, layers);
+      // Adding or clearing a preview can redraw the entire canvas. Reuse the
+      // scratch tile while a separate full-resolution preview is in memory.
+      const frame = foreground || this.hadForeground ? null : context.createImageData(width, height);
+      for (let row = 0; row * TILE_SIZE < height; row++) {
+        for (let column = 0; column * TILE_SIZE < width; column++) {
+          if (frame) compositeTile(frame, column * TILE_SIZE, row * TILE_SIZE, width, height, column, row, layers);
+          else this.renderTile(column, row, layers);
         }
       }
-      context.putImageData(frame, 0, 0);
+      if (frame) context.putImageData(frame, 0, 0);
     } else {
       for (const tile of dirty) {
-        const column = tile % TILE_COLUMNS, row = Math.floor(tile / TILE_COLUMNS);
-        const x = column * TILE_SIZE, y = row * TILE_SIZE;
-        compositeTile(this.tile, 0, 0, width, height, column, row, layers);
-        context.putImageData(this.tile, x, y, 0, 0, Math.min(TILE_SIZE, width - x), Math.min(TILE_SIZE, height - y));
+        this.renderTile(tile % TILE_COLUMNS, Math.floor(tile / TILE_COLUMNS), layers);
       }
     }
     this.previous = layers;
+    this.hadForeground = Boolean(foreground);
+  }
+
+  private renderTile(column: number, row: number, layers: MaskLayer[]) {
+    const { context, width, height, tile } = this;
+    const x = column * TILE_SIZE, y = row * TILE_SIZE;
+    compositeTile(tile, 0, 0, width, height, column, row, layers);
+    context.putImageData(tile, x, y, 0, 0, Math.min(TILE_SIZE, width - x), Math.min(TILE_SIZE, height - y));
   }
 
   private dirtyTiles(layers: MaskLayer[]) {

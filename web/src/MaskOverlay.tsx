@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
+import type { EditableMask } from './editableMask';
 import { MaskRaster, type MaskLayer } from './maskRaster';
 import type { EditorState } from './polygon';
 import type { Preview } from './preview';
@@ -13,9 +14,11 @@ type Props = {
   tools: ReturnType<typeof useMaskTools>;
   highlighted: ReadonlySet<number> | null;
   opacity: number;
+  overlap?: EditableMask | null;
 };
 
 const colors = {
+  overlap: [255, 107, 173, 235],
   proposal: [255, 180, 55, 160],
   selected: [80, 255, 200, 155],
   selectedExcluded: [210, 210, 210, 135],
@@ -25,7 +28,7 @@ const colors = {
   selectedHighlighted: [181, 195, 255, 225],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity, overlap }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
@@ -78,8 +81,8 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
       }
     }
     layers.push(...remaining);
-    raster.current.renderer.render(layers);
-  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted, fills]);
+    raster.current.renderer.render(layers, overlap ? { mask: overlap, color: colors.overlap } : undefined);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted, fills, overlap]);
 
   return <>
     {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}
