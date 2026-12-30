@@ -118,7 +118,8 @@ def run():
         button("エクスポート").click()
         menu = inspector.get_by_role("group", name="エクスポート", exact=True)
         expect(menu).to_be_in_viewport(ratio=1)
-        expect(menu.get_by_role("button")).to_have_count(4)
+        expect(menu.get_by_role("button")).to_have_count(5)
+        expect(menu.get_by_role("button", name="スケールバー付き PNG", exact=True)).to_be_disabled()
         assert page.evaluate("document.documentElement.scrollWidth") == 320
         assert menu.evaluate("""menu => [menu, ...menu.querySelectorAll('button')].every(el => {
             const r = el.getBoundingClientRect();

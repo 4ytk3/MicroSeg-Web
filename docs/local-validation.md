@@ -85,6 +85,17 @@ python3 -B test/smoke.py
 - 同寸別画像、旧 v1 JSON、未校正、保留、復元の取り消し、個別・全件削除、破損と予備の版、容量不足と保存禁止の模擬、別タブ、遅延書き込み、無効時、狭い画面、キーボード、手動保存と離脱確認を検査します。成功時は `PASS synthetic recovery crash and edges` を表示します。
 - `smoke.py` は従来の操作と離脱確認の回帰用です。実際のディスク枯渇、OS の停止や電源断、別ブラウザーの永続性は対象外です。
 
+### スケールバー付き PNG
+
+ビルド後に `web/` から実行します。ブラウザー検証には Python Playwright と Chromium が必要です。
+
+```sh
+node --experimental-strip-types --test test/scaleImage.test.mjs
+python3 -B test/scaleimage.py
+```
+
+Node で整数画素への丸め、ラベルから逆算した幅の誤差（0.25 px 未満）、数値・画像寸法の上限、キャンバスの失敗と解放を検査します。ブラウザーでは合成 PNG を使い、320 px 幅の日本語画面とデスクトップ幅の英語画面でキーボードからダウンロードします。160 × 120 px の出力を読み戻し、右下の背景と文字、40 px の横棒（2 nm/px で 80 nm、31.25 nm/px で 1.25 µm）、注記外の全画素を照合します。16 bit 入力の 8 bit プレビュー、拡大・表示調整・注釈の影響、保存 JSON、校正・セッション・画像変更時の遅延出力の破棄も検査します。成功時は `PASS synthetic scale image export` を表示します。
+
 ### Excel 出力
 
 ビルド後に `web/` から実行します。ブラウザー検証は Python Playwright と Chromium が準備済みのホストで行います。
@@ -94,7 +105,7 @@ node --experimental-strip-types --test test/excel.test.mjs
 python3 -B test/excel.py
 ```
 
-Node でバイト列の再現性、CRC、数値の精度・範囲、長い ID、注釈数の上限、空の統計を検査します。ブラウザーでは 320 px 幅の日本語画面で CSV、Excel、PNG、ROI が同時に収まることを確認し、各ボタンからダウンロードします。Python の `zipfile` と XML パーサーでブック構造とセル型を調べます。校正 2 nm/px、面積 1・4・9 px² のとき、個数重みの D50 は面積 4、面積重みでは面積 9 の粒子に対応します。除外・非表示・空マスク、校正、画像切替、キーボード、Undo／Redo、未保存状態と JSON も照合します。成功時は `PASS synthetic Excel export` を表示します。Excel 実機での開封検査は含みません。
+Node でバイト列の再現性、CRC、数値の精度・範囲、長い ID、注釈数の上限、空の統計を検査します。ブラウザーでは 320 px 幅の日本語画面に 5 項目が同時に収まることを確認し、CSV、Excel、マスク PNG、ROI をダウンロードします。Python の `zipfile` と XML パーサーでブック構造とセル型を調べます。校正 2 nm/px、面積 1・4・9 px² のとき、個数重みの D50 は面積 4、面積重みでは面積 9 の粒子に対応します。除外・非表示・空マスク、校正、画像切替、キーボード、Undo／Redo、未保存状態と JSON も照合します。成功時は `PASS synthetic Excel export` を表示します。Excel 実機での開封検査は含みません。
 
 ### ImageJ ポリゴンの往復
 
