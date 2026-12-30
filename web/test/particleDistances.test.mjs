@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editMaskSegment } from '../src/editableMask.ts';
-import { measureParticleDistances } from '../src/particleDistances.ts';
+import { measureParticleAggregation, measureParticleDistances } from '../src/particleDistances.ts';
 import { editPolygons, newEditor, stepHistory } from '../src/polygon.ts';
 
 const width = 40, height = 12;
@@ -116,4 +116,70 @@ test('committed brush tiles, undo, redo and same-ID replacements use current geo
     assert.equal(result.nearest.id, 2);
   }
   assert.equal(measure([original, mask(2, [38, 2])]).chosen.px, 7);
+});
+
+test('Clark–Evans R uses one nearest other per particle and the full rectangular image', () => {
+  // A 3–4–5 triangle. The tall polygon scans by column. Nearest distances are 3, 3, 4.
+  const polygon = { id: 2, excluded: false, pixels: 3,
+    points: [{ x: 4, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 3 }, { x: 4, y: 3 }] };
+  const items = [mask(1, [1, 1]), polygon, mask(3, [4, 5]), mask(4),
+    { ...mask(5, [1, 1]), excluded: true }];
+  const expected = { n: 3, observedPx: 10 / 3, expectedPx: Math.sqrt(40), r: (10 / 3) / Math.sqrt(40) };
+  assert.deepEqual(measureParticleAggregation(items, width, height), expected);
+  assert.deepEqual(measureParticleAggregation(items.toReversed(), width, height), expected);
+});
+
+test('equally spaced particles have R above one, close pairs below one', () => {
+  const row = xs => measureParticleAggregation(xs.map((x, i) => mask(i + 1, [x, 0])), width, height);
+  const expectedPx = Math.sqrt(30);
+  assert.deepEqual(row([0, 10, 20, 30]), { n: 4, observedPx: 10, expectedPx, r: 10 / expectedPx });
+  assert.deepEqual(row([0, 1, 29, 30]), { n: 4, observedPx: 1, expectedPx, r: 1 / expectedPx });
+});
+
+test('coincident centroids count as zero, including boundary pixels and committed brush tiles', () => {
+  const triangle = { id: 1, pixels: 6, excluded: false, points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 0, y: 3 }] };
+  const coincident = mask(2, [0, 0], [2, 0], [0, 2]);
+  const zero = { n: 2, observedPx: 0, expectedPx: Math.sqrt(60), r: 0 };
+  assert.deepEqual(measureParticleAggregation([triangle, coincident], width, height), zero);
+  const a = mask(1, [31, 0]), b = mask(2, [32, 0]);
+  const edited = editMaskSegment(a.mask, { x: 31, y: 0 }, { x: 33, y: 0 }, 1);
+  assert.deepEqual(measureParticleAggregation([{ ...a, mask: edited, pixels: 3 }, b], width, height), zero);
+  assert.equal(measureParticleAggregation([a, b], width, height).observedPx, 1);
+  assert.equal(measureParticleAggregation([a, b, mask(3, [31, 0])], width, height).observedPx, 1 / 3);
+});
+
+test('aggregation rejects insufficient or invalid samples without silently changing n', () => {
+  const a = mask(1, [1, 1]), b = mask(2, [2, 2]), c = mask(3, [3, 3]);
+  for (const items of [[], [a], [a, mask(2), { ...c, excluded: true }]]) {
+    assert.equal(measureParticleAggregation(items, width, height), null);
+  }
+  for (const invalid of [null, 1, a, { ...c, id: -1 }, { ...c, pixels: NaN }, { ...c, pixels: 2 },
+    { ...mask(3), pixels: 1 }, { ...c, mask: { ...c.mask, width: 2 } },
+    { ...c, mask: { ...c.mask, pixels: c.mask.pixels.with(0, 2) } },
+    { ...c, mask: { ...c.mask, tiles: {} } },
+    { ...c, mask: { ...c.mask, tiles: new Map([[0, null]]) } },
+    { id: 3, excluded: false, pixels: 1, points: [{ x: 0, y: 0 }] }]) {
+    assert.equal(measureParticleAggregation([a, b, invalid], width, height), null);
+  }
+  for (const w of [0, -1, 1.5, NaN, Infinity, 16_000_001]) {
+    assert.equal(measureParticleAggregation([a, b], w, height), null);
+  }
+});
+
+test('aggregation bounds work before scanning and reads each eligible mask once', () => {
+  let reads = 0;
+  const items = Array.from({ length: 129 }, (_, i) => {
+    const item = mask(i + 1, [i % width, 0]);
+    const pixels = item.mask.pixels;
+    Object.defineProperty(item.mask, 'pixels', { get() { reads++; return pixels; } });
+    return item;
+  });
+  assert.equal(measureParticleAggregation(items, width, height), 'limit');
+  assert.equal(measureParticleAggregation(items.slice(0, 10), 4000, 4000), 'limit');
+  const polygon = { id: 2, pixels: 1, excluded: false, points: Array(257) };
+  assert.equal(measureParticleAggregation([items[0], polygon], width, height), 'limit');
+  assert.equal(reads, 0);
+  items[128].excluded = true;
+  assert.equal(measureParticleAggregation(items, width, height).n, 128);
+  assert.equal(reads, 128);
 });
