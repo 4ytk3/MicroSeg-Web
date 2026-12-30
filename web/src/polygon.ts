@@ -6,7 +6,7 @@ export type Polygon = Measurement & { points: Point[] };
 export type MaskAnnotation = Measurement & { mask: EditableMask };
 export type Annotation = Polygon | MaskAnnotation;
 
-function cross(a: Point, b: Point, c: Point) {
+export function cross(a: Point, b: Point, c: Point) {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
 
@@ -32,9 +32,22 @@ export function measurePolygon(points: Point[], width: number, height: number): 
 type FillSpan = (x: number, y: number, width: number, height: number) => void;
 
 export function rasterizePolygon(points: Point[], width: number, height: number, fillSpan?: FillSpan): number | null {
+  return scanPolygon(points, width, height, fillSpan && ((line, start, end, transposed) => {
+    if (transposed) fillSpan(line, start, 1, end - start);
+    else fillSpan(start, line, end - start, 1);
+  }));
+}
+
+// Emit half-open ranges ordered by scanline and position within that line.
+export function scanPolygon(points: Point[], width: number, height: number,
+  span?: (line: number, start: number, end: number, transposed: boolean) => void): number | null {
   const n = points.length;
-  if (n < 3 || points.some(({ x, y }) => !Number.isInteger(x) || !Number.isInteger(y)
-    || x < 0 || y < 0 || x > width || y > height)) return null;
+  if (n < 3) return null;
+  for (const point of points) {
+    if (!point) return null;
+    const { x, y } = point;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x > width || y > height) return null;
+  }
 
   let area2 = 0;
   let minX = width, minY = height, maxX = 0, maxY = 0;
@@ -73,8 +86,7 @@ export function rasterizePolygon(points: Point[], width: number, height: number,
       const length = Math.floor(crossings[i + 1] - 0.5) - first + 1;
       if (length === 0) continue;
       pixels += length;
-      if (transpose) fillSpan?.(y, first, 1, length);
-      else fillSpan?.(first, y, length, 1);
+      span?.(y, first, first + length, transpose);
     }
   }
   return pixels;
