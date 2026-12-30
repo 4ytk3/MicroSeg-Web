@@ -22,6 +22,14 @@
 .particle-statistics dd { margin: 0; }
 .particle-shape { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 4px; }
 .particle-shape > :first-child { grid-column: 1 / -1; }
+.particle-distances { min-width: 0; }
+.particle-distances .statistics-toolbar { justify-content: start; align-items: center; margin-block-start: 4px; }
+.particle-distances select {
+  min-width: 0; max-width: 100%; min-height: 26px; padding: 2px 4px;
+  color: var(--ink); background: var(--track); border: 1px solid var(--line); border-radius: 4px;
+}
+.particle-distances button { white-space: normal; }
+.particle-distances [role="status"]:not(:empty) { margin-top: 4px; }
 .particle-quantiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .particle-quantiles dd { font-weight: 650; }
 .statistics-empty { margin: 0; color: var(--muted); }

@@ -92,6 +92,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
       </div>
       <div id={`statistics-${id}`} role="region" aria-labelledby={`statistics-toggle-${id}`} hidden={!statistics.open}>
         {statistics.distribution && <ParticleStatisticsPanel t={t} lang={lang} width={width} height={height}
+          annotations={editor.polygons} hidden={hidden}
           scale={calibration} selected={committedSelection} distribution={statistics.distribution}
           setWeighting={statistics.setWeighting} activeBin={statistics.activeBin} setBin={statistics.setBin}
           canHighlight={statistics.canHighlight} />}
