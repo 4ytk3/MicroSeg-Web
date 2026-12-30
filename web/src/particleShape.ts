@@ -18,7 +18,7 @@ export type ParticleShape = {
   aspectRatio: number | null;
 };
 
-type AddSpan = (line: number, start: number, end: number) => void;
+type AddSpan = (line: number, start: number, end: number, transposed?: boolean) => void;
 
 function scanMask({ width, height, pixels, tiles }: EditableMask, addSpan: AddSpan): boolean {
   if (!maskSizeSupported(width, height) || !(pixels instanceof Uint8Array) || pixels.length !== width * height) {
@@ -166,25 +166,30 @@ function rasterShape() {
   return { addSpan, finish };
 }
 
-function calibratedLength(length: number | null, scale: number): number | null {
-  if (length === null) return null;
+export function calibratedLength(length: number | null, scale: number | null): number | null {
+  if (length === null || scale === null || !Number.isFinite(scale) || scale <= 0) return null;
   const value = length * scale;
   return Number.isFinite(value) && (value > 0 || length === 0) ? value : null;
 }
 
-/** Measure the source cells of one annotation. Calibration is an isotropic scale in nm/px. */
-export function measureParticleShape(shape: Pick<Polygon, 'points'> | Pick<MaskAnnotation, 'mask'>,
-  width: number, height: number, scale: number | null = null): ParticleShape | null {
-  if (!shape || typeof shape !== 'object' || !Number.isSafeInteger(width) || !Number.isSafeInteger(height)
-    || width <= 0 || height <= 0 || width * height > MAX_PIXELS) return null;
+type Geometry = Pick<Polygon, 'points'> | Pick<MaskAnnotation, 'mask'>;
 
-  const raster = rasterShape();
+export function scanParticle(shape: Geometry, width: number, height: number, addSpan: AddSpan): boolean {
+  if (!shape || typeof shape !== 'object' || !Number.isSafeInteger(width) || !Number.isSafeInteger(height)
+    || width <= 0 || height <= 0 || width * height > MAX_PIXELS) return false;
+
   if ('mask' in shape) {
     const { mask } = shape;
-    if (!mask || mask.width !== width || mask.height !== height || !scanMask(mask, raster.addSpan)) return null;
-  } else if (!Array.isArray(shape.points) || scanPolygon(shape.points, width, height, raster.addSpan) === null) {
-    return null;
+    return !!mask && mask.width === width && mask.height === height && scanMask(mask, addSpan);
   }
+  return Array.isArray(shape.points) && scanPolygon(shape.points, width, height, addSpan) !== null;
+}
+
+/** Measure the source cells of one annotation. Calibration is an isotropic scale in nm/px. */
+export function measureParticleShape(shape: Geometry,
+  width: number, height: number, scale: number | null = null): ParticleShape | null {
+  const raster = rasterShape();
+  if (!scanParticle(shape, width, height, raster.addSpan)) return null;
 
   const px = raster.finish();
   const { area, perimeter, equivalentCircleDiameter, maxFeret, minFeret } = px;

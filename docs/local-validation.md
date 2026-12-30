@@ -91,9 +91,12 @@ python3 -B test/smoke.py
 
 ```sh
 python3 -B test/statistics.py
+python3 -B test/distances.py
 ```
 
 合成 PNG とマスク・ポリゴンを含む v2 JSON を使い、形状指標、D10・D50・D90、ヒストグラムと累積分布、キーボードでの強調と解除を照合します。非表示・除外・空・同径・近接した粒径・無効な校正、ブラシ操作と画像切り替え、狭い画面も確認します。強調の前後でセッション JSON、CSV、PNG と未保存状態を比較します。成功時は `PASS synthetic particle statistics` を表示します。
+
+`distances.py` は[重心間距離](particle-size-statistics.md#重心間距離)の明示計算を日英のキーボード操作と 320 px 幅で確認します。比較相手まで 5 px、最近傍まで 2 px の配置で 2 nm/px の換算、対象の非表示・除外、編集で重心が一致した場合、Undo／Redo と同じ ID を使うセッション・画像の差し替えを照合します。計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic particle distances` を表示します。
 
 ### 選択マスクの膨張・収縮と穴埋め
 

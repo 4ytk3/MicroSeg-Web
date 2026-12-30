@@ -1,5 +1,6 @@
-import { memo, useMemo, type CSSProperties } from 'react';
+import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
+import { measureParticleDistances, type ParticleDistance } from './particleDistances';
 import { measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
@@ -18,14 +19,20 @@ export type StatisticsControls = {
   highlighted: ReadonlySet<number> | null;
 };
 
-type Props = Pick<StatisticsControls, 'setWeighting' | 'activeBin' | 'setBin' | 'canHighlight'> & {
-  distribution: ParticleSizeDistribution;
+type DistanceProps = {
+  annotations: readonly Annotation[];
+  hidden: ReadonlySet<number>;
   selected?: Annotation;
+  canHighlight: boolean;
   width: number;
   height: number;
   scale: number | null;
   t: Copy;
   lang: string;
+};
+
+type Props = DistanceProps & Pick<StatisticsControls, 'setWeighting' | 'activeBin' | 'setBin'> & {
+  distribution: ParticleSizeDistribution;
 };
 
 function valueFormatter(lang: string, digits: number) {
@@ -56,7 +63,55 @@ function stepPath(cumulative: ParticleSizeDistribution['cumulative'], min: numbe
   return `${path}H${plotWidth}`;
 }
 
-export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, selected, width, height, scale, t, lang,
+const ParticleDistances = memo(function ParticleDistances({ annotations, hidden, selected, width, height, scale,
+  canHighlight, t, lang }: DistanceProps) {
+  const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
+    [annotations, hidden]);
+  const [target, setTarget] = useState<number | null>(null);
+  const [result, setResult] = useState<ReturnType<typeof measureParticleDistances> | null>(null);
+  useLayoutEffect(() => {
+    setResult(null);
+    setTarget(id => sample.some(item => item.id === id) ? id : null);
+  }, [sample, width, height, scale]);
+
+  const count = new Intl.NumberFormat(lang);
+  const format = valueFormatter(lang, 6);
+  const name = (item: Annotation) => `${'mask' in item ? t.mask : t.polygon} ${count.format(item.id)}`;
+  const describe = (distance: ParticleDistance | null) => {
+    if (!distance) return '—';
+    const item = sample.find(item => item.id === distance.id);
+    if (!item) return '—';
+    const length = distance.nm === null ? `${format(distance.px)} px` : `${format(distance.nm)} nm`;
+    return `${name(item)} · ${length}`;
+  };
+
+  return <section className="particle-distances" aria-label={t.centroidDistances}>
+    <h3>{t.centroidDistances}{selected && ` · ${name(selected)}`}</h3>
+    {sample.length < 2 ? <p className="statistics-empty">{t.distancePair}</p>
+      : !selected || !sample.includes(selected) ? <p className="statistics-empty">{t.distanceSelect}</p>
+      : <>
+        <div className="statistics-toolbar">
+          <select aria-label={t.distanceTarget} value={target ?? ''} disabled={!canHighlight}
+            onChange={event => { setTarget(Number(event.currentTarget.value) || null); setResult(null); }}>
+            <option value="">{t.nearestOnly}</option>
+            {sample.map(item => item !== selected && <option key={item.id} value={item.id}>{name(item)}</option>)}
+          </select>
+          <button type="button" disabled={!canHighlight}
+            onClick={() => setResult(measureParticleDistances(sample, selected.id, target, width, height, scale))}>
+            {t.measureDistances}
+          </button>
+        </div>
+        <div role="status" aria-atomic="true">
+          {result && <>
+            {target !== null && <div>{describe(result.chosen)}</div>}
+            <div>{t.nearestNeighbor} · {describe(result.nearest)}</div>
+          </>}
+        </div>
+      </>}
+  </section>;
+});
+
+export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   // Use the committed annotation. Pointer previews and zoom do not change its geometry.
   const shape = useMemo(() => selected ? measureParticleShape(selected, width, height, scale) : null,
@@ -95,6 +150,8 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
         <div><dt>{t.aspectRatio}</dt><dd>{shape?.aspectRatio == null ? '—' : format(shape.aspectRatio)}</dd></div>
       </dl>
     </section>}
+    {distribution.count > 0 && <ParticleDistances key={selected?.id} annotations={annotations} hidden={hidden}
+      selected={selected} width={width} height={height} scale={scale} canHighlight={canHighlight} t={t} lang={lang} />}
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
         <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
