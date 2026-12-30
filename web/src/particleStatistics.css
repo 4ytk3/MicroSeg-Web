@@ -30,6 +30,9 @@
 }
 .particle-distances button { white-space: normal; }
 .particle-distances [role="status"]:not(:empty) { margin-top: 4px; }
+.particle-samples { list-style: none; margin: 4px 0; padding: 0; }
+.particle-samples li { padding-block: 4px; border-top: 1px solid var(--line); }
+.sample-diameters { display: flex; flex-wrap: wrap; gap: 2px 8px; }
 .particle-box-counts { grid-template-columns: repeat(auto-fit, minmax(6em, 1fr)); padding-block: 4px; }
 .particle-box-counts dt { color: var(--muted); }
 .particle-quantiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }

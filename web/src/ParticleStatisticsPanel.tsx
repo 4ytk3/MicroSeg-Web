@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
 import {
@@ -6,6 +6,7 @@ import {
 } from './particleOccupancy';
 import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
+import { compareParticleSamples, sameSampleImages, type SampleImage, type SampleRow } from './particleSamples';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
@@ -310,6 +311,86 @@ const ParticlePeriodicity = memo(function ParticlePeriodicity({ sample, width, h
   </section>;
 });
 
+type OpenImages = { images: SampleImage[]; reference: number; busy: boolean };
+export const OpenSamples = createContext<OpenImages>({ images: [], reference: 0, busy: false });
+type Comparison = { images: SampleImage[]; weighting: ParticleSizeDistribution['weighting'] };
+
+function ImageComparison({ t, lang, weighting, emptyWeights, format }: Pick<Props, 't' | 'lang'> & {
+  weighting: Comparison['weighting'];
+  emptyWeights: React.ReactNode;
+  format: (value: number) => string;
+}) {
+  const { images, reference, busy } = useContext(OpenSamples);
+  const [request, setRequest] = useState<Comparison | null>(null);
+  const [rows, setRows] = useState<SampleRow[] | 'error'>();
+  const active = images.find(image => image.id === reference);
+  const ordered = active ? [active, ...images.filter(image => image !== active)] : [];
+
+  if (request && (busy || request.weighting !== weighting || !sameSampleImages(request.images, ordered))) {
+    setRequest(null);
+  }
+
+  useLayoutEffect(() => {
+    setRows(undefined);
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void compareParticleSamples(request.images, request.weighting, signal).then(
+      result => { if (!signal.aborted) setRows(result); },
+      () => { if (!signal.aborted) setRows('error'); },
+    );
+    return () => controller.abort();
+  }, [request]);
+
+  if (ordered.length < 2) return null;
+  const expanded = !!request && rows !== 'error';
+
+  function describe(row: SampleRow) {
+    if ('duplicateOf' in row) return <div>{t.duplicateSample(row.duplicateOf)}</div>;
+    const { count, unit, percentiles, differenceNm } = row;
+    if (!count) return <p className="statistics-empty">n = 0 · {t.noStatistics}</p>;
+    const length = (value: number | null) => value === null ? '—' : `${format(value)} ${unit}`;
+    return <>
+      <div>n = {count.toLocaleString(lang)}</div>
+      <div className="sample-diameters">
+        <span>D10 {length(percentiles.d10)}</span>
+        <span>D50 {length(percentiles.d50)}</span>
+        <span>D90 {length(percentiles.d90)}</span>
+      </div>
+      {differenceNm !== null && <div>ΔD50 {differenceNm < 0 ? '-' : differenceNm > 0 ? '+' : ''}
+        {format(Math.abs(differenceNm))} nm</div>}
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.imageComparison}>
+    <div className="statistics-toolbar">
+      <h3>{t.imageComparison}</h3>
+      <button type="button" disabled={busy} aria-expanded={expanded}
+        onClick={() => setRequest(expanded ? null : { images: ordered, weighting })}>
+        {expanded ? t.hideSamples : t.compareSamples}
+      </button>
+      {emptyWeights}
+    </div>
+    {busy && <p className="statistics-empty">{t.sampleBusy}</p>}
+    <div role="status" aria-atomic="true">
+      {request && (rows === 'error' ? t.sampleError : !rows ? t.comparingSamples : <>
+        <div>{t.equivalentDiameter} · {weighting === 'count' ? t.byCount : t.byArea}</div>
+        <ul className="particle-samples">
+          {rows.map((row, index) => <li key={row.id}>
+            <strong>{index === 0 && t.sampleReference + ' · '}#{row.id} <bdi>{request.images[index].file.name}</bdi></strong>
+            {describe(row)}
+          </li>)}
+        </ul>
+        {rows.some(row => 'differenceNm' in row && row.differenceNm !== null)
+          ? <p className="statistics-empty">{t.sampleDifference}</p>
+          : rows.some(row => 'unit' in row && row.count && row.unit === 'px')
+            && <p className="statistics-empty">{t.sampleUnits}</p>}
+        <p className="statistics-empty">{t.sampleNote}</p>
+      </>)}
+    </div>
+  </section>;
+}
+
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const visible = useMemo(() => annotations.filter(item => !hidden.has(item.id)), [annotations, hidden]);
@@ -341,6 +422,11 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     <span>{formatPercent(top)}</span><span>{formatPercent(0)}</span>
   </div>;
 
+  const weightingButtons = <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
+    <button type="button" aria-pressed={weighting === 'count'} onClick={() => setWeighting('count')}>{t.byCount}</button>
+    <button type="button" aria-pressed={weighting === 'area'} onClick={() => setWeighting('area')}>{t.byArea}</button>
+  </div>;
+
   return <div className="particle-statistics">
     {selected && <section aria-label={t.selectedShape}>
       <h3>{t.selectedShape}</h3>
@@ -361,12 +447,11 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     <ParticleFractal {...measurements} />
     <ParticlePeriodicity {...measurements} />
     <ParticleRoi {...measurements} sample={visible} selected={selected} />
+    <ImageComparison t={t} lang={lang} weighting={weighting} format={format}
+      emptyWeights={!distribution.count && weightingButtons} />
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
-        <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
-          <button type="button" aria-pressed={weighting === 'count'} onClick={() => setWeighting('count')}>{t.byCount}</button>
-          <button type="button" aria-pressed={weighting === 'area'} onClick={() => setWeighting('area')}>{t.byArea}</button>
-        </div>
+        {weightingButtons}
         <button type="button" className="statistics-clear" aria-disabled={!activeBin}
           onClick={() => { if (activeBin) setBin(null); }}>{t.clearHighlight}</button>
       </div>
