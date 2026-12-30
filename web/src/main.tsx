@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeE
 import { createRoot } from 'react-dom/client';
 import { usePreference } from './preferences';
 import { copy } from './copy';
+import { ORIGINAL_DISPLAY, type DisplayAdjustments } from './displayAdjustments';
 import { Filmstrip } from './Filmstrip';
 import { IconButton } from './IconButton';
 import { hasOpenPopover, isSpace, type HeldSpace, type WheelMode } from './navigation';
@@ -69,6 +70,7 @@ function App() {
   const language = useRef(lang);
   const [active, setActive] = useState<Field>('A');
   const [maskOpacity, setMaskOpacity] = useState<Record<Field, number>>({ A: 100, B: 100 });
+  const [display, setDisplay] = useState<Record<Field, DisplayAdjustments>>({ A: ORIGINAL_DISPLAY, B: ORIGINAL_DISPLAY });
   const [maskScoreThreshold, setMaskScoreThreshold] = useState('0.5');
   const activeField = useRef<Field>('A');
   const fieldSwitches = useRef(0);
@@ -215,6 +217,10 @@ function App() {
     }
   }
 
+  function resetDisplay(field: Field, other?: Field) {
+    setDisplay(previous => ({ ...previous, [field]: ORIGINAL_DISPLAY, ...(other && { [other]: ORIGINAL_DISPLAY }) }));
+  }
+
   function assign(field: Field, id: ImageId) {
     const previous = assignments.current;
     const displaced = previous[field];
@@ -224,6 +230,7 @@ function App() {
     assignments.current = { ...previous, [field]: id, ...(swap ? { [other]: displaced } : {}) };
     fieldSwitches.current++;
     setPanes(assignments.current);
+    resetDisplay(field, swap ? other : undefined);
     if (!swap && canReleaseSlot(displaced)) removeImage(displaced);
   }
 
@@ -358,7 +365,11 @@ function App() {
         if ('discarded' in result) return { ...previous, pending: false, notice };
         return { ...previous, pending: false, error: result.error };
       });
-      if (!image && 'image' in result && !Object.values(assignments.current).includes(id)) placeInVacancy(id);
+      if ('image' in result) {
+        const displayed = fields.find(field => assignments.current[field] === id);
+        if (displayed) resetDisplay(displayed);
+        else if (!image) placeInVacancy(id);
+      }
     }, () => {
       const current = latest.current[id];
       if (current.image !== image || current.editor !== editor || current.geometryEditing) {
@@ -637,6 +648,7 @@ function App() {
                   image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}:${showInspector}`}
                   suggestionDisabled={suggestionDisabled} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} hidden={pane.hidden}
+                  display={display[id]} setDisplay={value => setDisplay(previous => ({ ...previous, [id]: value }))}
                   maskOpacity={maskOpacity[id]}
                   setMaskOpacity={opacity => setMaskOpacity(old => ({ ...old, [id]: opacity }))}
                   maskScoreThreshold={maskScoreThreshold} setMaskScoreThreshold={setMaskScoreThreshold}

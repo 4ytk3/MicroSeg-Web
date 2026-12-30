@@ -1800,7 +1800,7 @@ def compare_keyboard_focus(page, source):
             ))
             targets.append((f"{field} canvas", pane.locator(".viewport")))
             targets.extend((name, pane.get_by_role("button", name=name, exact=True)) for name in (
-                "Image info", "Zoom out", "Zoom in", "Fit",
+                "Image info", "Display adjustments", "Zoom out", "Zoom in", "Fit",
             ))
         targets.extend((name, strip.get_by_role("button", name=name, exact=True)) for name in ("first.png", "second.png"))
         if width > 940:
@@ -1913,6 +1913,7 @@ def popover_keyboard(page, source):
     for trigger in (
         page.get_by_role("button", name="Settings", exact=True),
         info,
+        field.get_by_role("button", name="Display adjustments", exact=True),
         inspector.get_by_role("button", name="Export", exact=True),
         inspector.get_by_role("button", name="Actions for Polygon 1", exact=True),
     ):

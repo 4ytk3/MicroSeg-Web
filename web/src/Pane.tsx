@@ -6,6 +6,7 @@ import { MaskOverlay } from './MaskOverlay';
 import { MaskPairControls } from './MaskPairControls';
 import { MaskScoreReview } from './MaskScoreReview';
 import type { Copy } from './copy';
+import { ORIGINAL_DISPLAY, reducePreviewNoise, type DisplayAdjustments } from './displayAdjustments';
 import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
 import { applyMaskSplit, isCurrentMaskSplit, isMaskSplitSeed, splitMask, type MaskSplitError, type MaskSplitParts } from './maskSplit';
@@ -44,6 +45,8 @@ type Props = {
   suggestionDisabled: boolean;
   currentSuggestion: () => boolean;
   view: Transform;
+  display: DisplayAdjustments;
+  setDisplay: (value: DisplayAdjustments) => void;
   editor: EditorState;
   maskOpacity: number;
   setMaskOpacity: (opacity: number) => void;
@@ -105,11 +108,13 @@ export function previewErrorText(error: unknown, t: Copy) {
 }
 
 export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
-  token, suggestionScope, suggestionDisabled, currentSuggestion, maskOpacity, setMaskOpacity,
+  token, suggestionScope, suggestionDisabled, currentSuggestion, display, setDisplay, maskOpacity, setMaskOpacity,
   maskScoreThreshold, setMaskScoreThreshold }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
+  const noiseLayer = useRef<HTMLCanvasElement>(null);
+  const [noiseStatus, setNoiseStatus] = useState<'original' | 'ready' | 'error'>('original');
   const drag = useRef<Drag | null>(null);
   const spaceEdit = useRef(false);
   const gestureScale = useRef<number | null>(null);
@@ -269,6 +274,40 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     width: image.width * renderedScale, height: image.height * renderedScale,
     transform: `translate(calc(-50% + ${view.x * scale}px), calc(-50% + ${view.y * scale}px))`,
   };
+  const denoised = display.denoise && noiseStatus === 'ready';
+  const contrast = display.contrast === ORIGINAL_DISPLAY.contrast ? undefined : `contrast(${display.contrast}%)`;
+
+  useEffect(() => {
+    const source = imageNode.current;
+    const canvas = noiseLayer.current;
+    if (!display.denoise || !image || !source || !canvas) {
+      setNoiseStatus('original');
+      return;
+    }
+    let current = true;
+    void source.decode().then(() => {
+      if (!current) return;
+      const { width, height } = image;
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('Canvas 2D unavailable');
+      context.drawImage(source, 0, 0);
+      const pixels = context.getImageData(0, 0, width, height);
+      reducePreviewNoise(pixels);
+      context.putImageData(pixels, 0, 0);
+      setNoiseStatus('ready');
+    }).catch(() => {
+      if (!current) return;
+      canvas.width = canvas.height = 0;
+      setNoiseStatus('error');
+    });
+    return () => {
+      current = false;
+      canvas.width = canvas.height = 0;
+    };
+  }, [image, display.denoise]);
+
   const visiblePolygons = editor.polygons.map(polygon =>
     preview?.id === polygon.id && preview.pixels !== null
       ? { ...polygon, pixels: preview.pixels } : polygon);
@@ -823,7 +862,10 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
         {image ? (
           <>
-            <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
+            <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name}
+              style={{ ...imageStyle, filter: denoised ? undefined : contrast, opacity: denoised ? 0 : undefined }} />
+            {display.denoise && <canvas ref={noiseLayer} className="preview-denoise" aria-hidden="true"
+              style={{ ...imageStyle, filter: contrast, visibility: denoised ? undefined : 'hidden' }} />}
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
               opacity={maskOpacity} overlap={pair?.overlap} split={split} />}
@@ -883,6 +925,24 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                 <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
                 <div><dt>{t.bytes}</dt><dd>{new Intl.NumberFormat(lang).format(image.file.size)} B</dd></div>
               </dl>
+            </div>
+            <IconButton icon="adjustments" label={t.displayAdjustments} popoverTarget={`display-adjustments-${id}`}
+              data-adjusted={!!contrast || display.denoise} />
+            <div id={`display-adjustments-${id}`} className="control-popover display-adjustments"
+              popover="auto" role="group" aria-label={t.displayAdjustments}>
+              <label className="display-contrast">
+                {t.contrast}
+                <input type="range" min={50} max={150} step={10} value={display.contrast} aria-valuetext={`${display.contrast}%`}
+                  onChange={event => setDisplay({ ...display, contrast: event.currentTarget.valueAsNumber })} />
+                <span aria-hidden="true">{display.contrast}%</span>
+              </label>
+              <label className="display-denoise">
+                <input type="checkbox" checked={display.denoise}
+                  onChange={event => setDisplay({ ...display, denoise: event.currentTarget.checked })} />
+                {t.denoise}
+              </label>
+              <button type="button" onClick={() => setDisplay(ORIGINAL_DISPLAY)}>{t.resetDisplay}</button>
+              {noiseStatus === 'error' && <span role="status" className="error">{t.denoiseFailed}</span>}
             </div>
           </div>
           <div className="view-tools">
