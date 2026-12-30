@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
+import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
@@ -141,6 +142,43 @@ const ParticleAggregation = memo(function ParticleAggregation({ sample, width, h
   </section>;
 });
 
+const ParticleOrientation = memo(function ParticleOrientation({ sample, selected, width, height, scale,
+  canHighlight, t, lang }: SampleProps & { selected?: Annotation }) {
+  const [result, setResult] = useState<ReturnType<typeof measureParticleOrientation>>();
+  useLayoutEffect(() => setResult(undefined), [sample, selected, width, height, scale]);
+
+  function summary() {
+    if (result === undefined) return null;
+    if (result === 'limit') return t.aggregationLimit;
+    if (result === null) return t.aggregationInvalid;
+    const { n, defined, mean, length } = result;
+    const format = valueFormatter(lang, 6);
+    // An axis just below 180° can round up to the same axis as 0°.
+    const angle = (value: number | null) => value === null ? '—' : `${format(Number(value.toPrecision(6)) % 180)}°`;
+    const name = selected && sample.includes(selected)
+      ? `${'mask' in selected ? t.mask : t.polygon} ${selected.id.toLocaleString(lang)}` : null;
+    return <>
+      {name && <div>{t.majorAxis(name)} · {angle(result.selected)}</div>}
+      <div>n = {n} · {t.axisCounts(defined, n - defined)}</div>
+      <div>{t.meanAxis} · {length === 0 ? t.canceledAxis : angle(mean)}</div>
+      <div>{t.resultantLength} · {length === null ? '—' : format(length)}</div>
+      {defined === 1 && <p className="statistics-empty">{t.singleAxis}</p>}
+      <p className="statistics-empty">{t.orientationNote}</p>
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.orientation}>
+    <div className="statistics-toolbar">
+      <h3>{t.orientation}</h3>
+      <button type="button" disabled={!canHighlight}
+        onClick={() => setResult(measureParticleOrientation(sample, selected?.id ?? null, width, height))}>
+        {t.calculateOrientation}
+      </button>
+    </div>
+    <div role="status" aria-atomic="true">{summary()}</div>
+  </section>;
+});
+
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
@@ -186,6 +224,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     {distribution.count > 0 && <>
       <ParticleDistances key={selected?.id} selected={selected} {...measurements} />
       <ParticleAggregation {...measurements} />
+      <ParticleOrientation selected={selected} {...measurements} />
     </>}
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
