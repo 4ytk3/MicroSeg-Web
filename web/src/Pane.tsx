@@ -7,6 +7,7 @@ import { MaskPairControls } from './MaskPairControls';
 import { MaskScoreReview } from './MaskScoreReview';
 import type { Copy } from './copy';
 import { ORIGINAL_DISPLAY, reducePreviewNoise, type DisplayAdjustments } from './displayAdjustments';
+import { MAX_FREQUENCY_SIDE, supportsFrequency } from './frequency';
 import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
 import { applyMaskSplit, isCurrentMaskSplit, isMaskSplitSeed, splitMask, type MaskSplitError, type MaskSplitParts } from './maskSplit';
@@ -19,6 +20,7 @@ import { PreviewError, type Preview } from './preview';
 import { ScaleBarCalibration } from './ScaleBarCalibration';
 import { canAcceptMask, preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
+import { useFrequencyPreview } from './useFrequencyPreview';
 import { useMaskTools } from './useMaskTools';
 
 export type FileFeedback = {
@@ -275,6 +277,12 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     transform: `translate(calc(-50% + ${view.x * scale}px), calc(-50% + ${view.y * scale}px))`,
   };
   const denoised = display.denoise && noiseStatus === 'ready';
+  const frequencySupported = image && supportsFrequency(image.width, image.height);
+  const filtering = display.frequency !== 'off';
+  const frequency = useFrequencyPreview(image, display,
+    denoised ? noiseLayer : display.denoise && noiseStatus === 'original' ? null : imageNode);
+  const filtered = filtering && frequency.status === 'ready';
+  const frequencyError = frequency.status === 'error';
   const contrast = display.contrast === ORIGINAL_DISPLAY.contrast ? undefined : `contrast(${display.contrast}%)`;
 
   useEffect(() => {
@@ -863,9 +871,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         {image ? (
           <>
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name}
-              style={{ ...imageStyle, filter: denoised ? undefined : contrast, opacity: denoised ? 0 : undefined }} />
+              style={{ ...imageStyle, filter: denoised || filtered ? undefined : contrast, opacity: denoised || filtered ? 0 : undefined }} />
             {display.denoise && <canvas ref={noiseLayer} className="preview-denoise" aria-hidden="true"
-              style={{ ...imageStyle, filter: contrast, visibility: denoised ? undefined : 'hidden' }} />}
+              style={{ ...imageStyle, filter: contrast, visibility: denoised && !filtered ? undefined : 'hidden' }} />}
+            {filtering && <canvas ref={frequency.layer} className="preview-frequency" aria-hidden="true"
+              style={{ ...imageStyle, filter: contrast, visibility: filtered ? undefined : 'hidden' }} />}
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
               opacity={maskOpacity} overlap={pair?.overlap} split={split} />}
@@ -927,7 +937,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
               </dl>
             </div>
             <IconButton icon="adjustments" label={t.displayAdjustments} popoverTarget={`display-adjustments-${id}`}
-              data-adjusted={!!contrast || display.denoise} />
+              aria-busy={frequency.status === 'pending'}
+              data-adjusted={!!contrast || display.denoise || filtering} />
             <div id={`display-adjustments-${id}`} className="control-popover display-adjustments"
               popover="auto" role="group" aria-label={t.displayAdjustments}>
               <label className="display-contrast">
@@ -936,13 +947,36 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                   onChange={event => setDisplay({ ...display, contrast: event.currentTarget.valueAsNumber })} />
                 <span aria-hidden="true">{display.contrast}%</span>
               </label>
-              <label className="display-denoise">
-                <input type="checkbox" checked={display.denoise}
-                  onChange={event => setDisplay({ ...display, denoise: event.currentTarget.checked })} />
-                {t.denoise}
-              </label>
-              <button type="button" onClick={() => setDisplay(ORIGINAL_DISPLAY)}>{t.resetDisplay}</button>
+              <div className="display-row">
+                <label className="display-denoise">
+                  <input type="checkbox" checked={display.denoise}
+                    onChange={event => setDisplay({ ...display, denoise: event.currentTarget.checked })} />
+                  {t.denoise}
+                </label>
+                <button type="button" onClick={() => setDisplay(ORIGINAL_DISPLAY)}>{t.resetDisplay}</button>
+              </div>
               {noiseStatus === 'error' && <span role="status" className="error">{t.denoiseFailed}</span>}
+              <label className="display-row display-frequency">
+                {t.frequency}
+                <select disabled={!frequencySupported} value={display.frequency}
+                  onChange={event => setDisplay({ ...display, frequency: event.currentTarget.value as DisplayAdjustments['frequency'] })}>
+                  <option value="off">{t.frequencyOff}</option>
+                  <option value="low">{t.lowPass}</option>
+                  <option value="high">{t.highPass}</option>
+                </select>
+              </label>
+              {!frequencySupported && <span>{t.frequencyLimit(MAX_FREQUENCY_SIDE)}</span>}
+              {filtering && <>
+                <label className="display-cutoff">
+                  {t.cutoff} ({t.cutoffUnit})
+                  <span aria-hidden="true">{display.cutoff.toFixed(2)}</span>
+                  <input type="range" min={0.01} max={0.5} step={0.01} value={display.cutoff}
+                    aria-valuetext={`${display.cutoff.toFixed(2)} ${t.cutoffUnit}`}
+                    onChange={event => setDisplay({ ...display, cutoff: event.currentTarget.valueAsNumber })} />
+                </label>
+                {display.frequency === 'high' && <span>{t.highOffset}</span>}
+                {frequencyError && <span className="error">{t.frequencyFailed}</span>}
+              </>}
             </div>
           </div>
           <div className="view-tools">
@@ -953,7 +987,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           </div>
         </>}
       </div>
-      <div className="pane-details" ref={details} tabIndex={polygonWarning || pending || error != null || notice || recoveryError ? 0 : undefined}>
+      <div className="pane-details" ref={details} tabIndex={polygonWarning || pending || error != null || notice || recoveryError || frequencyError ? 0 : undefined}>
+        {frequency.status === 'pending' && <div className="pane-message" role="status">{t.frequencyBusy}</div>}
+        {frequencyError && <div className="pane-message error" role="alert">{t.frequencyFailed}</div>}
         {recoveryError && <div className="pane-message error" role="alert">{recoveryError}</div>}
         {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
         {pending && <div className="pane-message" role="status">{t.loading}</div>}

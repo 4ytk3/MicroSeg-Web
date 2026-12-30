@@ -23,17 +23,12 @@ def mask(x, y, width, height):
     return {"width": WIDTH, "height": HEIGHT, "data": base64.b64encode(pixels).decode()}
 
 
-def run():
-    original = fixture(48, (80, 25, 1, 1, 240), (94, 88, 40, 3, 88))
-    other = fixture(80)
-    replacement = fixture(160)
-    source16 = png(WIDTH, HEIGHT, b"\x40\x40", depth=16, color_type=0)
-    preview16 = fixture(64)
+def session_for(original):
     annotation = {"id": 1, "excluded": False, "mask": mask(100, 56, 8, 8)}
     polygon = {"id": 2, "excluded": False, "points": [
         {"x": x, "y": y} for x, y in ((60, 45), (70, 45), (70, 51), (60, 51))
     ]}
-    session = json.dumps({
+    return json.dumps({
         "format": "microseg.session", "version": 2,
         "image": {"width": WIDTH, "height": HEIGHT, "sha256": hashlib.sha256(original).hexdigest()},
         "metric": {"definition": "pixel-center-including-boundary", "version": 1,
@@ -41,38 +36,77 @@ def run():
                    "calibrationUnit": "nm/px", "calibratedAreaUnit": "nm²"},
         "nextId": 3, "calibration": 2, "selected": 1, "polygons": [annotation, polygon],
     }).encode()
-    suggestions = []
 
-    def fulfill(route):
-        request = route.request
-        url = urlsplit(request.url)
-        assert f"{url.scheme}://{url.netloc}" == ORIGIN and not url.query
-        if url.path == "/api/images/preview":
-            assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
-            body = request.post_data_buffer
-            assert body in (original, other, replacement, source16)
-            preview, depth = (preview16, "16") if body == source16 else (body, "8")
-            route.fulfill(body=preview, content_type="image/png", headers={"X-Image-Bit-Depth": depth})
-        elif url.path == "/api/images/suggest":
-            assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
-            assert request.post_data_buffer == original
-            prompt = json.loads(request.headers["x-microseg-prompt"])
-            suggestions.append(prompt)
-            route.fulfill(json={"model": prompt["model"], "requestId": prompt["requestId"],
-                                "masks": [mask(120, 66, 8, 8)]})
-        elif url.path == "/favicon.ico":
-            route.fulfill(status=404)
-        else:
-            assert request.method == "GET" and (url.path == "/" or url.path.startswith("/assets/"))
-            path = (DIST / (url.path.lstrip("/") or "index.html")).resolve()
-            assert path.is_relative_to(DIST) and path.is_file()
-            route.fulfill(path=str(path), content_type=mimetypes.guess_type(path)[0])
+
+def fulfill(route, original, previews, suggestions):
+    request = route.request
+    url = urlsplit(request.url)
+    assert f"{url.scheme}://{url.netloc}" == ORIGIN and not url.query
+    if url.path == "/api/images/preview":
+        assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
+        body = request.post_data_buffer
+        preview, depth = previews[body]
+        route.fulfill(body=preview, content_type="image/png", headers={"X-Image-Bit-Depth": depth})
+    elif url.path == "/api/images/suggest":
+        assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
+        assert request.post_data_buffer == original
+        prompt = json.loads(request.headers["x-microseg-prompt"])
+        suggestions.append(prompt)
+        route.fulfill(json={"model": prompt["model"], "requestId": prompt["requestId"],
+                            "masks": [mask(120, 66, 8, 8)]})
+    elif url.path == "/favicon.ico":
+        route.fulfill(status=404)
+    else:
+        assert request.method == "GET" and (url.path == "/" or url.path.startswith("/assets/"))
+        path = (DIST / (url.path.lstrip("/") or "index.html")).resolve()
+        assert path.is_relative_to(DIST) and path.is_file()
+        route.fulfill(path=str(path), content_type=mimetypes.guess_type(path)[0])
+
+
+def position(pane, x, y):
+    rect = pane.get_by_role("img").bounding_box()
+    assert rect
+    return rect["x"] + (x + .5) * rect["width"] / WIDTH, rect["y"] + (y + .5) * rect["height"] / HEIGHT
+
+
+def decode(page, data):
+    return page.evaluate("""async bytes => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + bytes;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        return [canvas.width, canvas.height, Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data)];
+    }""", base64.b64encode(data).decode())
+
+
+def check_pixel(pane, x, y, rgb, tolerance=1):
+    pane.locator(".viewport").scroll_into_view_if_needed()
+    left, top = position(pane, x, y)
+    _, _, rgba = decode(pane.page, pane.page.screenshot(clip={"x": int(left), "y": int(top), "width": 1, "height": 1}))
+    expected = (rgb,) * 3 if isinstance(rgb, int) else rgb
+    assert all(abs(actual - target) <= tolerance for actual, target in zip(rgba, expected)), (x, y, rgba, expected)
+
+
+def run():
+    original = fixture(48, (80, 25, 1, 1, 240), (94, 88, 40, 3, 88))
+    other = fixture(80)
+    replacement = fixture(160)
+    source16 = png(WIDTH, HEIGHT, b"\x40\x40", depth=16, color_type=0)
+    preview16 = fixture(64)
+    session = session_for(original)
+    suggestions = []
+    previews = {data: (data, "8") for data in (original, other, replacement)}
+    previews[source16] = (preview16, "16")
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         # At this size a single pane fits at exactly 5 CSS pixels per source pixel.
         context = browser.new_context(viewport={"width": 1280, "height": 750}, service_workers="block")
-        context.route("**/*", fulfill)
+        context.route("**/*", lambda route: fulfill(route, original, previews, suggestions))
         page = context.new_page()
         page.set_default_timeout(5000)
         errors, dialogs = [], []
@@ -86,31 +120,6 @@ def run():
 
         def button(name, scope=page):
             return scope.get_by_role("button", name=name, exact=True)
-
-        def position(pane, x, y):
-            rect = pane.get_by_role("img").bounding_box()
-            assert rect
-            return rect["x"] + (x + .5) * rect["width"] / WIDTH, rect["y"] + (y + .5) * rect["height"] / HEIGHT
-
-        def decode(data):
-            return page.evaluate("""async bytes => {
-                const image = new Image();
-                image.src = 'data:image/png;base64,' + bytes;
-                await image.decode();
-                const canvas = document.createElement('canvas');
-                canvas.width = image.naturalWidth;
-                canvas.height = image.naturalHeight;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(image, 0, 0);
-                return [canvas.width, canvas.height, Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data)];
-            }""", base64.b64encode(data).decode())
-
-        def check_pixel(pane, x, y, rgb, tolerance=1):
-            pane.locator(".viewport").scroll_into_view_if_needed()
-            left, top = position(pane, x, y)
-            _, _, rgba = decode(page.screenshot(clip={"x": int(left), "y": int(top), "width": 1, "height": 1}))
-            expected = (rgb,) * 3 if isinstance(rgb, int) else rgb
-            assert all(abs(actual - target) <= tolerance for actual, target in zip(rgba, expected)), (x, y, rgba, expected)
 
         def clean():
             return page.evaluate("dispatchEvent(new Event('beforeunload', { cancelable: true }))")
@@ -152,7 +161,7 @@ def run():
         outline = a.locator(".polygon-line").get_attribute("points")
         baseline = evidence()
         assert baseline[1].splitlines()[1:] == [b"1,1,64,px^2,256,nm^2,2", b"1,2,60,px^2,240,nm^2,2"]
-        width, height, rgba = decode(baseline[2])
+        width, height, rgba = decode(page, baseline[2])
         assert (width, height) == (WIDTH, HEIGHT)
         assert rgba == [channel for y in range(HEIGHT) for x in range(WIDTH)
                         for channel in ([255, 255, 255, 255] if 100 <= x < 108 and 56 <= y < 64 else [0, 0, 0, 255])]
