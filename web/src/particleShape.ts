@@ -1,5 +1,5 @@
 import { TILE_SIZE, type EditableMask } from './editableMask.ts';
-import { cross, scanPolygon, type MaskAnnotation, type Point, type Polygon } from './polygon.ts';
+import { cross, scanPolygon, type Annotation, type MaskAnnotation, type Point, type Polygon } from './polygon.ts';
 import { calibratedArea, maskSizeSupported } from './polygonExport.ts';
 import { MAX_PIXELS } from './preview.ts';
 
@@ -171,6 +171,34 @@ export function calibratedLength(length: number | null, scale: number | null): n
   if (length === null || scale === null || !Number.isFinite(scale) || scale <= 0) return null;
   const value = length * scale;
   return Number.isFinite(value) && (value > 0 || length === 0) ? value : null;
+}
+
+export function boundedParticleSample(annotations: readonly Annotation[], width: number, height: number) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
+  const area = width * height;
+  if (area > MAX_PIXELS || !Array.isArray(annotations)) return null;
+
+  // Bound synchronous work even for manually drawn polygons outside the session limits.
+  const sample = new Map<number, Annotation>();
+  let maskPixels = 0, vertices = 0;
+  for (const item of annotations) {
+    if (!item || typeof item !== 'object') return null;
+    if (item.excluded === true || item.pixels === 0) continue;
+    if (item.excluded !== false || !Number.isSafeInteger(item.id) || item.id < 1 || sample.has(item.id)
+      || !Number.isSafeInteger(item.pixels) || item.pixels < 1) return null;
+    sample.set(item.id, item);
+    if (sample.size > 128) return 'limit';
+    if ('mask' in item) {
+      maskPixels += area;
+      // A 24 MiB session holds at most six packed mask pixels per base64 byte.
+      if (maskPixels > 6 * 24 * 1024 ** 2) return 'limit';
+    } else {
+      if (!Array.isArray(item.points)) return null;
+      vertices += item.points.length;
+      if (item.points.length > 256 || vertices > 4096) return 'limit';
+    }
+  }
+  return sample;
 }
 
 type Geometry = Pick<Polygon, 'points'> | Pick<MaskAnnotation, 'mask'>;

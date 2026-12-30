@@ -1,6 +1,5 @@
-import { calibratedLength, scanParticle } from './particleShape.ts';
+import { boundedParticleSample, calibratedLength, scanParticle } from './particleShape.ts';
 import type { Annotation } from './polygon.ts';
-import { MAX_PIXELS } from './preview.ts';
 
 export type ParticleDistance = { id: number; px: number; nm: number | null };
 
@@ -61,29 +60,8 @@ export function measureParticleDistances(annotations: readonly Annotation[], sel
 
 /** Uncorrected Clark–Evans R for visible committed annotations in the full source image. */
 export function measureParticleAggregation(annotations: readonly Annotation[], width: number, height: number) {
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
-  const area = width * height;
-  if (area > MAX_PIXELS || !Array.isArray(annotations)) return null;
-
-  // Bound synchronous work even for manually drawn polygons outside the session limits.
-  const sample = new Map<number, Annotation>();
-  let maskPixels = 0, vertices = 0;
-  for (const item of annotations) {
-    if (!item || typeof item !== 'object') return null;
-    if (item.excluded === true || item.pixels === 0) continue;
-    if (sample.has(item.id)) return null;
-    sample.set(item.id, item);
-    if (sample.size > 128) return 'limit';
-    if ('mask' in item) {
-      maskPixels += area;
-      // A 24 MiB session holds at most six packed mask pixels per base64 byte.
-      if (maskPixels > 6 * 24 * 1024 ** 2) return 'limit';
-    } else {
-      if (!Array.isArray(item.points)) return null;
-      vertices += item.points.length;
-      if (item.points.length > 256 || vertices > 4096) return 'limit';
-    }
-  }
+  const sample = boundedParticleSample(annotations, width, height);
+  if (sample === null || sample === 'limit') return sample;
   const n = sample.size;
   if (n < 2) return null;
   const centers: Centroid[] = [];
@@ -104,6 +82,6 @@ export function measureParticleAggregation(annotations: readonly Annotation[], w
     }
   }
   const observedPx = nearest.reduce((sum, px) => sum + px, 0) / n;
-  const expectedPx = 0.5 * Math.sqrt(area / n);
+  const expectedPx = 0.5 * Math.sqrt(width * height / n);
   return { n, observedPx, expectedPx, r: observedPx / expectedPx };
 }
