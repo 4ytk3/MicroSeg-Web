@@ -95,6 +95,7 @@ python3 -B test/distances.py
 python3 -B test/aggregation.py
 python3 -B test/orientation.py
 python3 -B test/occupancy.py
+python3 -B test/fractal.py
 ```
 
 合成 PNG とマスク・ポリゴンを含む v2 JSON を使い、形状指標、D10・D50・D90、ヒストグラムと累積分布、キーボードでの強調と解除を照合します。非表示・除外・空・同径・近接した粒径・無効な校正、ブラシ操作と画像切り替え、狭い画面も確認します。強調の前後でセッション JSON、CSV、PNG と未保存状態を比較します。成功時は `PASS synthetic particle statistics` を表示します。
@@ -106,6 +107,8 @@ python3 -B test/occupancy.py
 `orientation.py` は[粒子の配向](particle-size-statistics.md#粒子の配向)を日英のキーボード操作と 320 px 幅で確認します。合成マスクとポリゴンで長軸の角度、等方粒子の件数、直交時の相殺、単一軸の注意書き、0° と 45° の平均軸と平均合成長を照合します。選択・表示・除外・編集・Undo／Redo・再読み込み・画像変更時の失効と、計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic particle orientation` を表示します。
 
 `occupancy.py` は[画像全体の占有率](particle-size-statistics.md#画像全体の占有率)を日英のキーボード操作と 320 px 幅で確認します。穴のあるマスクと縦長のポリゴンを含む 11 / 3,072 画素（0.36%）の配置で、非表示・除外、空と全領域、倍率・校正・重みの変更、ブラシ確定と Undo／Redo、セッション・画像の差し替えを照合します。計算前後の JSON・CSV・PNG、履歴、未保存状態も検査します。成功時は `PASS synthetic particle occupancy` を表示します。
+
+`fractal.py` は[箱数え次元](particle-size-statistics.md#箱数え次元)を 320 px 幅の日英表示でキーボードから計算します。重なりのある 32 × 32 px の正方形とシェルピンスキー三角形の 6 段階の箱数、D、R² を照合します。非表示・除外による一定値と空集合、ブラシのプレビューと確定、Undo／Redo、再読み込み・画像差し替えによる失効、JSON・CSV・PNG と履歴・未保存状態も検査します。成功時は `PASS synthetic particle fractal` を表示します。
 
 ### 選択マスクの膨張・収縮と穴埋め
 
