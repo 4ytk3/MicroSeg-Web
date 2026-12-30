@@ -1,3 +1,14 @@
+.export-actions .control-popover {
+  width: min(216px, calc(100vw - 16px));
+}
+@media (max-width: 520px) {
+  .export-actions .control-popover {
+    position-area: none;
+    inset: 0;
+    margin: auto;
+    height: max-content;
+  }
+}
 .polygon-export-control {
   display: flex;
   align-items: center;

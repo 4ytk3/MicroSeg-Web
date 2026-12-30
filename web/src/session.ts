@@ -13,7 +13,7 @@ const METRIC = {
 
 export const SESSION_MAX_BYTES = 256 * 1024;
 const MASK_SESSION_MAX_BYTES = 24 * 1024 * 1024;
-const MAX_POLYGONS = 128;
+export const MAX_POLYGONS = 128;
 export const MAX_VERTICES = 256;
 const MAX_TOTAL_VERTICES = 4096;
 const MAX_WORK = 4_000_000;

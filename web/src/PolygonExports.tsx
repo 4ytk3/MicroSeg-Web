@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { excelWorkbook, ExcelLimitError } from './excel';
 import { canExportImageJRoi, encodeImageJRoi } from './imagej';
-import type { Annotation } from './polygon';
+import type { Sample } from './particleSamples';
+import { parseCalibration, type Annotation } from './polygon';
 import { downloadPolygonFile, MaskSizeError, polygonMask } from './polygonDownload';
 import { polygonCsv } from './polygonExport';
 import './polygonExports.css';
@@ -8,6 +10,8 @@ import './polygonExports.css';
 const labels = {
   ja: {
     csv: '集計対象の CSV',
+    excel: '計測と統計の Excel (.xlsx)',
+    limit: 'Excel の数値または容量の範囲を超えています。CSV をご利用ください。',
     mask: '選択中のマスク PNG',
     roi: '選択中のポリゴン (.roi)',
     maskFor: (name: string) => `${name} のマスク PNG をダウンロード`,
@@ -16,6 +20,8 @@ const labels = {
   },
   en: {
     csv: 'Included objects CSV',
+    excel: 'Excel workbook (.xlsx)',
+    limit: 'Outside Excel’s numeric or size limits. Use CSV instead.',
     mask: 'Selected mask PNG',
     roi: 'Selected polygon (.roi)',
     maskFor: (name: string) => `Download mask PNG for ${name}`,
@@ -36,7 +42,7 @@ type ButtonProps = {
 
 function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProps) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<'size' | 'error' | null>(null);
+  const [error, setError] = useState<'size' | 'limit' | 'error' | null>(null);
 
   async function start() {
     setError(null);
@@ -44,7 +50,7 @@ function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProp
     try {
       await run();
     } catch (failure) {
-      setError(failure instanceof MaskSizeError ? 'size' : 'error');
+      setError(failure instanceof MaskSizeError ? 'size' : failure instanceof ExcelLimitError ? 'limit' : 'error');
     } finally {
       setBusy(false);
     }
@@ -57,15 +63,20 @@ function ExportButton({ label, accessibleName, disabled, text, run }: ButtonProp
   </div>;
 }
 
-export function PolygonCsvExport({ field, lang, disabled, polygons, scale }: ExportProps & {
-  polygons: Annotation[];
-  scale: number | null;
-}) {
+export function MeasurementExports({ field, lang, disabled, sample }: ExportProps & { sample: Sample }) {
   const text = labels[lang === 'ja' ? 'ja' : 'en'];
-  return <ExportButton label={text.csv} text={text} disabled={disabled} run={() => {
-    const csv = new Blob([polygonCsv(polygons, scale)], { type: 'text/csv;charset=utf-8' });
-    downloadPolygonFile(csv, field);
-  }} />;
+  return <>
+    <ExportButton label={text.csv} text={text} disabled={disabled} run={() => {
+      const csv = new Blob([polygonCsv(sample.polygons, parseCalibration(sample.calibration))], { type: 'text/csv;charset=utf-8' });
+      downloadPolygonFile(csv, field);
+    }} />
+    <ExportButton key={sample.calibration} label={text.excel} text={text} disabled={disabled} run={() => {
+      const workbook = new Blob([excelWorkbook(sample)], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      downloadPolygonFile(workbook, field, undefined, 'xlsx');
+    }} />
+  </>;
 }
 
 export function ImageJExport({ field, lang, disabled, polygon, width, height }: ExportProps & {

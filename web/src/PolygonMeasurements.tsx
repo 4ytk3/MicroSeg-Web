@@ -5,7 +5,7 @@ import { ParticleStatisticsPanel, type StatisticsControls } from './ParticleStat
 import { editPolygons, removeAnnotation, parseCalibration, type EditorState, type Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
 import { ImageJImport } from './ImageJImport';
-import { ImageJExport, PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
+import { ImageJExport, MeasurementExports, PolygonMaskExport } from './PolygonExports';
 
 type Props = {
   id: string;
@@ -142,8 +142,8 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
       <div className="export-actions">
         <button ref={exportButton} popoverTarget={`exports-${id}`}>{t.export}</button>
         <div ref={exportMenu} id={`exports-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.export}>
-          <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
-            polygons={editor.polygons} scale={calibration} />
+          <MeasurementExports field={id} lang={lang} disabled={drawing || included.length === 0}
+            sample={{ polygons: editor.polygons, calibration: editor.calibration, hidden }} />
           <PolygonMaskExport key={selected?.id} field={id} lang={lang} disabled={drawing}
             polygon={committedSelection}
             name={selected ? annotationName(selected) : undefined} width={width} height={height} />
