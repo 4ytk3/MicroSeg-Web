@@ -63,6 +63,8 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     [selected, width, height, scale]);
   const format = useMemo(() => valueFormatter(lang, 6), [lang]);
   const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 1 });
+  const smallPercent = new Intl.NumberFormat(lang, { style: 'percent', maximumSignificantDigits: 2 });
+  const formatPercent = (fraction: number) => (fraction > 0 && fraction < 0.001 ? smallPercent : percent).format(fraction);
   const count = new Intl.NumberFormat(lang);
   const { histogram, cumulative, percentiles, unit, weighting } = distribution;
   const share = weighting === 'count' ? t.countShare : t.areaShare;
@@ -79,7 +81,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
   const binCount = (bin: Bin) => t.particlesInBin(count.format(bin.count), bin.count === 1);
   const peak = Math.max(...histogram.map(bin => bin.fraction), 0);
   const axis = (top: number) => <div className="statistics-axis" aria-hidden="true">
-    <span>{percent.format(top)}</span><span>{percent.format(0)}</span>
+    <span>{formatPercent(top)}</span><span>{formatPercent(0)}</span>
   </div>;
 
   return <div className="particle-statistics">
@@ -117,7 +119,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
             style={{ gridTemplateColumns: `repeat(${histogram.length}, minmax(0, 1fr))` }}>
             {histogram.map((bin, index) => {
               if (bin.count === 0) return <span key={index} aria-hidden="true" />;
-              const label = `${range(bin)} · ${binCount(bin)} · ${percent.format(bin.fraction)}`;
+              const label = `${range(bin)} · ${binCount(bin)} · ${formatPercent(bin.fraction)}`;
               return <button type="button" key={index} aria-label={label} title={label}
                 aria-pressed={bin === activeBin} disabled={!canHighlight}
                 style={{ '--bar-height': `${(bin.fraction / peak) * 100}%` } as CSSProperties}

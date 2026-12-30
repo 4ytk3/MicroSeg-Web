@@ -45,15 +45,17 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
       raster.current = { canvas: node, renderer: new MaskRaster(context, width, height) };
     }
     const layers: MaskLayer[] = [];
+    const remaining: MaskLayer[] = [];
     if (proposal) layers.push({ mask: proposal, color: colors.proposal });
     if ((overlay || brushing) && tools.selected) {
+      const activeStroke = stroke?.target === tools.selected ? stroke : undefined;
+      const selectedHighlighted = overlay && !tools.selected.excluded && highlighted?.has(tools.selected.id);
       const selectedColor = tools.selected.excluded ? colors.selectedExcluded
-        : overlay && highlighted?.has(tools.selected.id) ? colors.selectedHighlighted : colors.selected;
-      layers.push({ mask: stroke?.target === tools.selected ? stroke.mask : tools.selected.mask,
-        color: selectedColor });
+        : selectedHighlighted ? colors.selectedHighlighted : colors.selected;
+      const target = activeStroke || selectedHighlighted ? layers : remaining;
+      target.push({ mask: activeStroke?.mask ?? tools.selected.mask, color: selectedColor });
     }
     if (overlay) {
-      const remaining: MaskLayer[] = [];
       for (let i = polygons.length - 1; i >= 0; i--) {
         const item = polygons[i];
         if ('mask' in item && item.id !== selected && !hidden.has(item.id)) {
@@ -64,8 +66,8 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
           }
         }
       }
-      layers.push(...remaining);
     }
+    layers.push(...remaining);
     raster.current.renderer.render(layers);
   }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted]);
 

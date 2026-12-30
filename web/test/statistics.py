@@ -52,6 +52,7 @@ def run():
                             polygon(4, 14, 24, 20, excluded=True), mask(5, [])], 3, 2)
     narrow_cells = [(x, y) for y in range(20) for x in range(40)]
     narrow = session(image, [mask(1, narrow_cells), mask(2, [*narrow_cells, (40, 0)])], 2, 1e-20)
+    tiny_share = session(second_image, [polygon(1, 60, 0, 1), polygon(2, 0, 0, 48)], None, None)
 
     def fulfill(route):
         request = route.request
@@ -246,13 +247,26 @@ def run():
         edges = [edge for label in labels for edge in re.findall(r"[0-9.]+E-\d+", label)]
         assert len(edges) == len(set(edges)) == 4, labels
         expect(cumulative).to_be_visible()
+        selected_mask = select("Mask 2")
         for width in (1280, 320):
             page.set_viewport_size({"width": width, "height": 800})
             assert page.evaluate("document.documentElement.scrollWidth") == width
             assert panel.evaluate("node => node.scrollWidth === node.clientWidth")
+            expect(selected_mask).to_have_attribute("aria-pressed", "true")
+            overlap_before = mask_pixel(4, 4)
+            selected_only_before = mask_pixel(40, 0)
+            assert overlap_before == selected_only_before and overlap_before[3] > 0, width
             bins.first.press("Enter")
             expect(highlighted_rows).to_have_count(1)
+            expect(highlighted_rows.locator(".object-select > span:first-child")).to_have_text("Mask 1")
+            assert mask_pixel(4, 4) != overlap_before, width
+            assert mask_pixel(40, 0) == selected_only_before, width
+            expect(selected_mask).to_have_attribute("aria-pressed", "true")
             clear.press("Enter")
+            expect(highlighted_rows).to_have_count(0)
+            assert mask_pixel(4, 4) == overlap_before, width
+            assert mask_pixel(40, 0) == selected_only_before, width
+            expect(selected_mask).to_have_attribute("aria-pressed", "true")
 
         page.set_viewport_size({"width": 1280, "height": 800})
         bins.first.click()
@@ -263,6 +277,12 @@ def run():
         expect(highlighted_rows).to_have_count(0)
         toggle.click()
         expect(panel.get_by_text("No visible particles are included.", exact=True)).to_be_visible()
+
+        load_fixture(tiny_share)
+        toggle.press("Enter")
+        panel.get_by_role("button", name="By area", exact=True).press("Enter")
+        expect(bins).to_have_count(2)
+        expect(bins.first).to_have_attribute("aria-label", re.compile(r" · 1 particle · 0\.043%$"))
         assert not errors, errors
         browser.close()
     print("PASS synthetic particle statistics")
