@@ -3,6 +3,7 @@ import test from 'node:test';
 import { editMaskSegment } from '../src/editableMask.ts';
 import {
   formatOccupancyPercent, measureParticleFractal as fractal, measureParticleOccupancy as measure,
+  measureParticlePeriodicity as periodicity,
 } from '../src/particleOccupancy.ts';
 
 function mask(id, width, height, cells) {
@@ -156,4 +157,71 @@ test('box counting rejects stale geometry and applies occupancy bounds before sc
   assert.equal(fractal(items.slice(0, 10), 4000, 4000), 'limit');
   const overlap = Array.from({ length: 128 }, (_, i) => ({ ...full, id: i + 1 }));
   assert.deepEqual(fractal(overlap, 8, 8).scales.map(s => s.count), [64, 16, 4, 1]);
+});
+
+function assertPeak(peak, px, strength) {
+  assert.ok(peak, `Expected a ${px} px candidate`);
+  assert.equal(peak.px, px);
+  assert.ok(Math.abs(peak.strength - strength) < 1e-12, `${peak.strength} vs ${strength}`);
+}
+
+test('periodicity measures column and row counts on the actual grid, including odd lengths', () => {
+  const vertical = [0, 4, 8].map((x, i) => rectangle(i + 1, x, 0, 2, 9));
+  const horizontal = [1, 4, 7].map((y, i) => rectangle(i + 4, 0, y, 12, 1));
+  const columns = periodicity(vertical, 12, 9);
+  assertPeak(columns.x, 4, 1);
+  assert.equal(columns.y, null);
+  const rows = periodicity(horizontal, 12, 9);
+  assert.equal(rows.x, null);
+  assertPeak(rows.y, 3, 1);
+  const both = periodicity([...vertical, ...horizontal], 12, 9);
+  assertPeak(both.x, 4, 1);
+  assertPeak(both.y, 3, 1);
+});
+
+test('periodicity weights conjugate pairs twice, even Nyquist once and retains k=1 in total energy', () => {
+  const row = (width, ...xs) => periodicity([mask(1, width, 1, xs.map(x => [x, 0]))], width, 1).x;
+  assertPeak(row(4, 0, 2), 2, 1);
+  assertPeak(row(8, 0, 4), 4, 2 / 3);
+  // Odd last bin has a conjugate partner. Its period need not be an integer.
+  assertPeak(row(5, 0, 2), 2.5, (3 + Math.sqrt(5)) / 6);
+  // A shifted impulse gives equal power at k=2 and k=3. Prefer the longer period.
+  assertPeak(row(8, 5), 4, 2 / 7);
+});
+
+test('periodicity gives no peak for empty, flat, too short or pure one-cycle projections', () => {
+  assert.deepEqual(periodicity([], 8, 8), { occupied: 0, x: null, y: null });
+  assert.deepEqual(periodicity([rectangle(1, 0, 0, 8, 8)], 8, 8), { occupied: 64, x: null, y: null });
+  assert.deepEqual(periodicity([rectangle(1, 0, 0, 1, 1)], 3, 2), { occupied: 1, x: null, y: null });
+  // Columns are exactly 2 + 2 cos(2πi/6). Rows [5,3,3,1] split energy between k=1 and Nyquist.
+  const bars = [4, 3, 1, 0, 1, 3].map((h, i) => rectangle(i + 1, i, 0, 1, h));
+  const result = periodicity(bars, 6, 4);
+  assert.equal(result.x, null);
+  assertPeak(result.y, 2, 0.5);
+});
+
+test('periodicity counts overlaps once, ignores exclusions and reads same-area tile edits', () => {
+  const item = mask(1, 8, 1, [[0, 0], [4, 0]]);
+  const overlap = rectangle(2, 0, 0, 1, 1);
+  const excluded = { ...rectangle(3, 0, 0, 8, 1), excluded: true };
+  const before = periodicity([item, overlap, excluded], 8, 1);
+  assert.equal(before.occupied, 2);
+  assertPeak(before.x, 4, 2 / 3);
+  const erased = editMaskSegment(item.mask, { x: 4, y: 0 }, { x: 4, y: 0 }, 0);
+  const moved = editMaskSegment(erased, { x: 2, y: 0 }, { x: 2, y: 0 }, 1);
+  assertPeak(periodicity([{ ...item, mask: moved }, overlap], 8, 1).x, 8 / 3, 1 / 3);
+  assert.deepEqual(periodicity([item], 8, 1), before);
+});
+
+test('periodicity rejects invalid samples and bounds long axes before rasterization', () => {
+  const first = rectangle(1, 0, 0, 1, 1);
+  assert.equal(periodicity([{ ...first, pixels: 2 }], 8, 8), null);
+  assert.equal(periodicity([], 4001, 4000), null);
+  const unread = Array.from({ length: 129 }, (_, i) => ({ ...first, id: i + 1, get mask() { assert.fail(); } }));
+  assert.equal(periodicity(unread, 8, 8), 'limit');
+  assert.equal(periodicity(unread.slice(0, 10), 4000, 4000), 'limit');
+  for (const [w, h] of [[4097, 1], [1, 4097], [16_000_000, 1]]) {
+    assert.equal(periodicity([unread[0]], w, h), 'limit');
+  }
+  assertPeak(periodicity([first], 4096, 1).x, 2048, 2 / 4095);
 });

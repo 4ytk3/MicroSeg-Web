@@ -1,9 +1,10 @@
 import { boundedParticleSample, scanParticle } from './particleShape.ts';
 import type { Annotation } from './polygon.ts';
 
-function rasterizeUnion(annotations: readonly Annotation[], width: number, height: number) {
+function rasterizeUnion(annotations: readonly Annotation[], width: number, height: number, maxSide = Infinity) {
   const sample = boundedParticleSample(annotations, width, height);
   if (sample === null || sample === 'limit') return sample;
+  if (width > maxSide || height > maxSide) return 'limit';
   const total = width * height;
   if (!sample.size) return { occupied: 0, grid: new Uint8Array(0) };
 
@@ -102,4 +103,61 @@ export function formatOccupancyPercent(occupied: number, total: number, lang: st
   if (occupied > 0 && occupied * 10_000 < total) return '<0.01%';
   if (occupied < total && (total - occupied) * 10_000 < total) return '>99.99%';
   return new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 2 }).format(occupied / total);
+}
+
+function projectionPeak(counts: Float64Array, occupied: number) {
+  const n = counts.length;
+  if (n < 4) return null;
+  const mean = occupied / n;
+  let sumSquares = 0;
+  for (let i = 0; i < n; i++) {
+    counts[i] -= mean;
+    sumSquares += counts[i] ** 2;
+  }
+  if (!sumSquares) return null;
+
+  // Reuse one turn of the actual-length DFT, with no padding or phase drift.
+  const cos = new Float64Array(n), sin = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const angle = 2 * Math.PI * i / n;
+    cos[i] = Math.cos(angle);
+    sin[i] = Math.sin(angle);
+  }
+  // Parseval includes the one-cycle bin in total energy, but it cannot win.
+  const total = n * sumSquares;
+  let cycles = 0, strength = 0;
+  for (let k = 2; 2 * k <= n; k++) {
+    let re = 0, im = 0;
+    for (let i = 0; i < n; i++) {
+      const phase = i * k % n;
+      re += counts[i] * cos[phase];
+      im -= counts[i] * sin[phase];
+    }
+    // Only the even-length Nyquist bin has no distinct negative-frequency partner.
+    const share = (2 * k === n ? 1 : 2) * (re * re + im * im) / total;
+    // Reject roundoff and keep the longer period on numerical ties.
+    if (share > strength + 1e-12) {
+      cycles = k;
+      strength = share;
+    }
+  }
+  return cycles ? { px: n / cycles, strength: Math.min(1, strength) } : null;
+}
+
+/** Project the binary union once per source axis. Bound quadratic work before allocating the grid. */
+export function measureParticlePeriodicity(annotations: readonly Annotation[], width: number, height: number) {
+  const raster = rasterizeUnion(annotations, width, height, 4096);
+  if (raster === null || raster === 'limit') return raster;
+  const { grid, occupied } = raster;
+  if (!occupied) return { occupied, x: null, y: null };
+  const columns = new Float64Array(width), rows = new Float64Array(height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (grid[y * width + x]) {
+        columns[x]++;
+        rows[y]++;
+      }
+    }
+  }
+  return { occupied, x: projectionPeak(columns, occupied), y: projectionPeak(rows, occupied) };
 }
