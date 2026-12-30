@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from morphology import choose, download
 from recovery import enable, records, saved
 from scalebar import HEIGHT, WIDTH, fixture
-from smoke import DIST, ORIGIN, TOKEN, export_controls, setting
+from smoke import DIST, ORIGIN, TOKEN, export_controls, png, setting
 
 
 def mask(x, y, width, height):
@@ -27,6 +27,8 @@ def run():
     original = fixture(48, (80, 25, 1, 1, 240), (94, 88, 40, 3, 88))
     other = fixture(80)
     replacement = fixture(160)
+    source16 = png(WIDTH, HEIGHT, b"\x40\x40", depth=16, color_type=0)
+    preview16 = fixture(64)
     annotation = {"id": 1, "excluded": False, "mask": mask(100, 56, 8, 8)}
     polygon = {"id": 2, "excluded": False, "points": [
         {"x": x, "y": y} for x, y in ((60, 45), (70, 45), (70, 51), (60, 51))
@@ -48,8 +50,9 @@ def run():
         if url.path == "/api/images/preview":
             assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
             body = request.post_data_buffer
-            assert body in (original, other, replacement)
-            route.fulfill(body=body, content_type="image/png", headers={"X-Image-Bit-Depth": "8"})
+            assert body in (original, other, replacement, source16)
+            preview, depth = (preview16, "16") if body == source16 else (body, "8")
+            route.fulfill(body=preview, content_type="image/png", headers={"X-Image-Bit-Depth": depth})
         elif url.path == "/api/images/suggest":
             assert request.method == "POST" and request.headers["authorization"] == f"Bearer {TOKEN}"
             assert request.post_data_buffer == original
@@ -337,6 +340,48 @@ def run():
         expect(redo).to_be_enabled()
         redo.click()
         expect(line).to_have_attribute("points", points)
+
+        page.set_viewport_size({"width": 320, "height": 700})
+        setting(page, "JA")
+        choose(page, button("別の画像を開く", ja_pane), "source16.png", "image/png", source16)
+        expect(ja_pane.get_by_alt_text("source16.png", exact=True)).to_be_visible()
+        depth_badge = ja_pane.locator(".preview-depth")
+        expect(depth_badge).to_have_text("16 → 8 bit")
+        viewport = ja_pane.locator(".viewport")
+        size = viewport.evaluate("node => [node.clientWidth, node.clientHeight]")
+
+        session16 = json.loads(session)
+        session16["image"]["sha256"] = hashlib.sha256(source16).hexdigest()
+        choose(page, button("編集内容を読み込む", ja_pane), "fixture16.json", "application/json",
+               json.dumps(session16).encode())
+        message = ja_pane.get_by_role("status").filter(has_text="セッションを読み込みました。")
+        expect(message).to_be_visible()
+        assert viewport.evaluate("node => [node.clientWidth, node.clientHeight]") == size
+        footer = ja_pane.locator(".pane-foot").bounding_box()
+        notice = ja_pane.locator(".pane-details").bounding_box()
+        assert footer and notice and footer["height"] > 38, (footer, notice)
+        assert notice["y"] + notice["height"] < footer["y"], (notice, footer)
+
+        viewport.focus()
+        page.keyboard.press("Tab")
+        info = button("画像情報", ja_pane)
+        expect(info).to_be_focused()
+        expect(info).to_have_accessible_description("16 bit の元画像を 8 bit のプレビューで表示しています。")
+        page.keyboard.press("Tab")
+        expect(trigger).to_be_focused()
+        expect(trigger).to_be_in_viewport(ratio=1)
+        assert trigger.evaluate("node => node.matches(':focus-visible')")
+        expect(depth_badge).to_be_in_viewport(ratio=1)
+        expect(message).to_be_in_viewport(ratio=1)
+        page.keyboard.press("Enter")
+        expect(group).to_be_visible()
+        page.keyboard.press("Tab")
+        expect(contrast_ja).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(button("縮小", ja_pane)).to_be_focused()
+        assert page.evaluate("document.documentElement.scrollWidth") == 320
 
         assert not errors, errors
         browser.close()
