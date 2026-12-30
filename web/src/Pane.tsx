@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import type { Copy } from './copy';
 import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
+import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
-import { editPolygons, removeAnnotation, measurePolygon, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
+import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
 import { preservesSessionGeometry } from './session';
@@ -49,6 +50,7 @@ type Props = {
   recovery?: ReactNode;
   recoveryError?: string;
   fileBusy: boolean;
+  geometryEditing: boolean;
   fileFeedback: FileFeedback;
   update: (change: (view: Transform) => Transform) => void;
   geometryActivity: (active: boolean) => void;
@@ -79,7 +81,7 @@ export function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -103,6 +105,22 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const editingEnabled = active && outlineSelectionEnabled;
   const canUseMaskTools = editingEnabled && inspectorVisible && !suggestionDisabled;
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [statisticsOpen, setStatisticsOpen] = useState(false);
+  const [weighting, setWeighting] = useState<ParticleSizeDistribution['weighting']>('count');
+  const [bin, setBin] = useState<ParticleSizeDistribution['histogram'][number] | null>(null);
+  const showStatistics = statisticsOpen && !!inspector && !!image;
+  const distribution = useMemo(() => showStatistics ? particleSizeDistribution(
+    editor.polygons.filter(item => !hidden.has(item.id)),
+    { scale: parseCalibration(editor.calibration), weighting, binCount: 6 },
+  ) : null, [showStatistics, editor.polygons, editor.calibration, hidden, weighting]);
+  const canHighlight = !draft && !geometryEditing;
+  const activeBin = canHighlight && bin && distribution?.histogram.includes(bin) ? bin : null;
+  const highlighted = useMemo(() => activeBin ? new Set(activeBin.ids) : null, [activeBin]);
+
+  useLayoutEffect(() => {
+    setBin(null);
+  }, [distribution, editor.overlay, canHighlight]);
+
   const polygons = editor.polygons.filter((item): item is Polygon => 'points' in item && !hidden.has(item.id));
   const selected = polygons.find(polygon => polygon.id === editor.selected);
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
@@ -621,13 +639,14 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <>
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
-              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} />}
+              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
               {polygons.map(polygon => <g key={polygon.id}
                 aria-hidden="true"
                 data-selected={polygon === selected && !draft} data-excluded={polygon.excluded}
+                data-statistics-highlight={highlighted?.has(polygon.id) || undefined}
                 data-invalid={preview?.id === polygon.id && preview.pixels === null}>
                 <polygon className="polygon-line" points={pointString(preview?.id === polygon.id ? preview.points : polygon.points)} />
                 {outlineSelectionEnabled && !draft && <polygon className="polygon-hit" data-outline={polygon.id} points={pointString(polygon.points)} />}
@@ -703,6 +722,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
+            statistics={{ open: statisticsOpen, toggle: () => setStatisticsOpen(open => !open),
+              distribution, setWeighting, activeBin, setBin, canHighlight, highlighted }}
             hidden={hidden} toggleVisibility={annotation => {
               if (annotation === editor.selected) interruptGeometry();
               toggleVisibility(annotation);

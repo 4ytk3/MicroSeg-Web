@@ -11,6 +11,7 @@ type Props = {
   editor: EditorState;
   hidden: ReadonlySet<number>;
   tools: ReturnType<typeof useMaskTools>;
+  highlighted: ReadonlySet<number> | null;
 };
 
 const colors = {
@@ -19,9 +20,11 @@ const colors = {
   selectedExcluded: [210, 210, 210, 135],
   included: [40, 206, 168, 110],
   excluded: [185, 185, 185, 85],
+  highlighted: [160, 180, 255, 190],
+  selectedHighlighted: [181, 195, 255, 225],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
@@ -42,21 +45,31 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
       raster.current = { canvas: node, renderer: new MaskRaster(context, width, height) };
     }
     const layers: MaskLayer[] = [];
+    const remaining: MaskLayer[] = [];
     if (proposal) layers.push({ mask: proposal, color: colors.proposal });
     if ((overlay || brushing) && tools.selected) {
-      layers.push({ mask: stroke?.target === tools.selected ? stroke.mask : tools.selected.mask,
-        color: tools.selected.excluded ? colors.selectedExcluded : colors.selected });
+      const activeStroke = stroke?.target === tools.selected ? stroke : undefined;
+      const selectedHighlighted = overlay && !tools.selected.excluded && highlighted?.has(tools.selected.id);
+      const selectedColor = tools.selected.excluded ? colors.selectedExcluded
+        : selectedHighlighted ? colors.selectedHighlighted : colors.selected;
+      const target = activeStroke || selectedHighlighted ? layers : remaining;
+      target.push({ mask: activeStroke?.mask ?? tools.selected.mask, color: selectedColor });
     }
     if (overlay) {
       for (let i = polygons.length - 1; i >= 0; i--) {
         const item = polygons[i];
         if ('mask' in item && item.id !== selected && !hidden.has(item.id)) {
-          layers.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
+          if (!item.excluded && highlighted?.has(item.id)) {
+            layers.push({ mask: item.mask, color: colors.highlighted });
+          } else {
+            remaining.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
+          }
         }
       }
     }
+    layers.push(...remaining);
     raster.current.renderer.render(layers);
-  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks]);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted]);
 
   return <>
     {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}

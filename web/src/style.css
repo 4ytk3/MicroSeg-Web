@@ -12,6 +12,7 @@ button, input { font: inherit; }
   --bg: #15171b; --surface: #202329; --track: #191c21; --line: #343941;
   --selected: #2b2e31; --hover: #32363a; --pressed: #3b4145;
   --ink: #eef0f0; --muted: #aab0b4; --focus: #a8c8ff; --warning: #f0be88;
+  --statistics-highlight: #b1bbff;
   --active-pane: #8ab7ff; --active-badge-ink: #12213b; --canvas: #14171c;
   min-height: 100dvh; overflow-anchor: none; color: var(--ink); background: var(--bg); color-scheme: dark;
 }
@@ -19,6 +20,7 @@ button, input { font: inherit; }
   --bg: #e8ebf0; --surface: #f7f8fa; --track: #edf0f4; --line: #cfd5df;
   --selected: #fff; --hover: #e5e8e8; --pressed: #dce0e0;
   --ink: #24292b; --muted: #515c61; --focus: #234f92; --warning: #803e09;
+  --statistics-highlight: #5055ad;
   --active-pane: #275fae; --active-badge-ink: #fff; --canvas: #e1e5eb;
   color-scheme: light;
 }
@@ -122,6 +124,7 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .polygon-line, .polygon-draft { stroke: #fff4bf; stroke-width: 1.5px; }
 .polygon-line { fill: none; filter: drop-shadow(0 0 1px #000); }
 .polygon-overlay [data-selected="true"] .polygon-line { stroke: #97ead4; stroke-width: 2px; }
+.polygon-overlay [data-statistics-highlight="true"] .polygon-line { stroke: #b5c3ff; stroke-width: 2.5px; }
 .polygon-overlay [data-excluded="true"] .polygon-line { stroke-dasharray: 5 3; }
 .polygon-overlay [data-invalid="true"] .polygon-line { stroke: #ff9b83; stroke-dasharray: 3 2; }
 .polygon-hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: pointer; }
@@ -185,6 +188,10 @@ h2 { margin: 0; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .object-area { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .object-select[aria-pressed="true"] { font-weight: 650; }
 .polygon-list li[data-selected="true"] { background: var(--selected); }
+.polygon-list li[data-statistics-highlight="true"] {
+  box-shadow: inset 2px 0 var(--statistics-highlight);
+  background: color-mix(in srgb, var(--statistics-highlight) 13%, var(--surface));
+}
 .polygon-row .icon-button[aria-pressed="true"] { background: transparent; border-color: transparent; }
 .polygon-row .icon-button:hover { background: var(--hover); }
 .export-actions { padding: 6px 10px; }
