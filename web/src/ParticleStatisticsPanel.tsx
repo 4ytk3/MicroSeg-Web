@@ -1,7 +1,9 @@
 import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
-import { formatOccupancyPercent, measureParticleFractal, measureParticleOccupancy } from './particleOccupancy';
+import {
+  formatOccupancyPercent, measureParticleFractal, measureParticleOccupancy, measureParticlePeriodicity,
+} from './particleOccupancy';
 import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
@@ -239,6 +241,39 @@ const ParticleFractal = memo(function ParticleFractal({ sample, width, height, c
   </section>;
 });
 
+const ParticlePeriodicity = memo(function ParticlePeriodicity({ sample, width, height, scale, canHighlight, t, lang }: SampleProps) {
+  const [result, setResult] = useState<ReturnType<typeof measureParticlePeriodicity>>();
+  useLayoutEffect(() => setResult(undefined), [sample, width, height, scale]);
+
+  function summary() {
+    if (result === undefined) return null;
+    if (result === 'limit') return t.aggregationLimit;
+    if (result === null) return t.aggregationInvalid;
+    if (!result.occupied) return t.noOccupiedPixels;
+    const format = valueFormatter(lang, 6);
+    const describe = (peak: typeof result.x) => {
+      if (!peak) return t.noPeriod;
+      const nm = calibratedLength(peak.px, scale);
+      const length = nm === null ? '' : ` · ${format(nm)} nm`;
+      return `${format(peak.px)} px${length} · ${t.peakStrength} ${format(peak.strength)}`;
+    };
+    return <>
+      <div>X · {describe(result.x)}</div>
+      <div>Y · {describe(result.y)}</div>
+      <p className="statistics-empty">{t.periodicityNote}</p>
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.periodicity}>
+    <div className="statistics-toolbar">
+      <h3>{t.periodicity}</h3>
+      <button type="button" disabled={!canHighlight}
+        onClick={() => setResult(measureParticlePeriodicity(sample, width, height))}>{t.findPeriods}</button>
+    </div>
+    <div role="status" aria-atomic="true">{summary()}</div>
+  </section>;
+});
+
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
@@ -288,6 +323,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     </>}
     <ParticleOccupancy {...measurements} />
     <ParticleFractal {...measurements} />
+    <ParticlePeriodicity {...measurements} />
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
         <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
