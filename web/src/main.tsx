@@ -9,6 +9,10 @@ import { Pane, previewErrorText, type FileFeedback } from './Pane';
 import { newEditor, type EditorState } from './polygon';
 import { decodePreview, PreviewSlot, readToken, type Preview } from './preview';
 import { downloadSession, encodeSession, loadSession, sessionVersion, SessionError } from './session';
+import { DraftMenu, recoveryError, RecoverySettings } from './Recovery';
+import { useDrafts } from './useDrafts';
+import { restoreDraft, type Offer } from './drafts';
+import { checkDraft } from './draftStore';
 import { FIT, type Transform } from './transform';
 import './style.css';
 
@@ -67,6 +71,7 @@ function App() {
   const activeField = useRef<Field>('A');
   const fieldSwitches = useRef(0);
   const [state, setState] = useState<Record<ImageId, FieldState>>(() => ({ 1: emptyField(), 2: emptyField() }));
+  const recovery = useDrafts(state);
   // Update the snapshots before React renders so async work sees queued edits.
   const latest = useRef(state);
   const [panes, setPanes] = useState<Record<Field, ImageId>>({ A: 1, B: 2 });
@@ -82,6 +87,7 @@ function App() {
     if (node) return () => { restoreFieldFocus.current = node.contains(document.activeElement); };
   }, []);
   const target = useRef<{ id: ImageId; field: Field; editor: EditorState; image?: Preview } | null>(null);
+  const restoreDraftFocus = useRef<Field | null>(null);
   const sessionInput = useRef<HTMLInputElement>(null);
   const sessions = useRef<Partial<Record<ImageId, SessionRequest>>>({});
   const sessionChoice = useRef<SessionRequest | null>(null);
@@ -290,12 +296,13 @@ function App() {
     } else addButton.current?.focus({ preventScroll: true });
   }
 
-  function finishSession(request: SessionRequest, notice?: Notice, editor?: EditorState) {
+  function finishSession(request: SessionRequest, notice?: Notice, editor?: EditorState, recovered = false) {
     if (sessions.current[request.id] !== request) return;
     delete sessions.current[request.id];
     setField(request.id, previous => ({
       ...previous, sessionBusy: false, notice,
-      ...(editor ? { editor, hidden: new Set<number>(), cleanEditor: editor, sessionRevision: previous.sessionRevision + 1 } : {}),
+      ...(editor ? { editor, hidden: new Set<number>(), cleanEditor: recovered ? previous.cleanEditor : editor,
+        sessionRevision: previous.sessionRevision + 1 } : {}),
     }));
   }
 
@@ -314,7 +321,7 @@ function App() {
     input.current?.click();
   }
 
-  function confirmDiscard(id: Field, image: Preview, key: 'confirmReplaceImage' | 'confirmLoadSession' | 'confirmCloseImage') {
+  function confirmDiscard(id: Field, image: Preview, key: 'confirmReplaceImage' | 'confirmLoadSession' | 'confirmCloseImage' | 'confirmRestore') {
     const locale = language.current;
     const labels = copy[locale];
     const filename = image.file.name;
@@ -436,6 +443,36 @@ function App() {
     }
   }
 
+  async function recover(field: Field, id: ImageId, draft: Offer) {
+    if (!recovery.epoch) return;
+    const request = startSession(field, id, 'sessionLoading');
+    if (!request) return;
+    try {
+      const editor = await restoreDraft(draft.version, request.image);
+      await checkDraft(recovery.epoch, draft.record);
+      if (!sessionUnchanged(request)) return;
+      const current = latest.current[id];
+      if ((dirty(current) || current.sessionRevision > 0) && !confirmDiscard(field, request.image, 'confirmRestore')) {
+        finishSession(request, { key: 'sessionCanceled' });
+        return;
+      }
+      recovery.defer(request.image);
+      if (document.activeElement?.getAttribute('popovertarget') === `recovery-${field}`) {
+        restoreDraftFocus.current = field;
+      }
+      finishSession(request, { key: 'sessionRecovered' }, { ...editor, overlay: current.editor.overlay }, true);
+    } catch {
+      if (sessionUnchanged(request)) finishSession(request, { key: 'sessionRecoveryFailed', error: true });
+    }
+  }
+
+  useLayoutEffect(() => {
+    const field = restoreDraftFocus.current;
+    if (!field) return;
+    restoreDraftFocus.current = null;
+    document.querySelector<HTMLButtonElement>(`[popovertarget="recovery-${field}"]`)?.focus({ preventScroll: true });
+  }, [state]);
+
   const field = state[selectedId];
   const { image } = field;
   useLayoutEffect(() => {
@@ -497,6 +534,7 @@ function App() {
               <button lang="ja" aria-pressed={lang === 'ja'} onClick={() => { language.current = 'ja'; setLang('ja'); }}>JA</button>
               <button lang="en" aria-pressed={lang === 'en'} onClick={() => { language.current = 'en'; setLang('en'); }}>EN</button>
             </div>
+            <RecoverySettings lang={lang} recovery={recovery} />
           </div>
         </div>
         <div className="top-help">
@@ -567,6 +605,7 @@ function App() {
             {(layout === 'focus' ? [selected] : fields).map(id => {
               const imageId = panes[id];
               const pane = state[imageId];
+              const drafts = pane.image && recovery.views.get(pane.image);
               const switched = fieldSwitches.current;
               const suggestionDisabled = id !== selected || !!pane.pending || !!pane.sessionBusy;
               function currentSuggestion() {
@@ -597,6 +636,12 @@ function App() {
                   })} t={t} lang={lang} wheelMode={wheelMode} heldSpace={heldSpace}
                   activate={() => activate(id)} open={() => choose(id)}
                   save={() => void saveSession(id, imageId)} load={() => chooseSession(id, imageId)}
+                  recoveryError={pane.image && recoveryError(lang, drafts, recovery.message)}
+                  recovery={drafts && <DraftMenu id={`recovery-${id}`} lang={lang} view={drafts}
+                    busy={!!pane.pending || !!pane.sessionBusy || !!pane.geometryEditing}
+                    defer={() => recovery.defer(pane.image!)}
+                    restore={offer => void recover(id, imageId, offer)}
+                    remove={record => void recovery.remove(pane.image!, record)} />}
                   fileBusy={!!pane.pending || !!pane.sessionBusy} fileFeedback={pane}
                   changeEditor={change => changePane(previous => ({ ...previous, editor: change(previous.editor) }))}
                   geometryActivity={editing => changePane(previous => ({

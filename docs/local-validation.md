@@ -64,6 +64,25 @@ uv run --offline --no-project --with playwright --with pillow python -B web/test
 2. 「Load edits」で B を選択し、既存の編集を破棄する確認ダイアログでキャンセルします。破損 JSON のケースでは形式エラーが表示されます。このケースでは有効な JSON の検証後に確認が開き、キャンセルすると `Session load canceled.` が表示されます。再保存した JSON が A とバイト単位で一致し、校正欄が 3 nm/px のままで、CSV 全文も取り消し前と一致すれば状態保全は合格です。
 3. 同じ B のファイルをもう一度選択し、2 回目の破棄確認で承諾します。`Session loaded.` が表示され、再保存した JSON が B とバイト単位で一致することを確認します。校正欄は 2 nm/px に切り替わり、CSV にはポリゴン 2 の 32 px²、128 nm²、2 nm/px の行だけが含まれます。
 
+## 復旧用下書きの強制終了テスト
+
+Linux ホストで、`/proc` を参照でき、`os.pidfd_open` と `signal.pidfd_send_signal` が使える CPython 3.12 を使用します。Python Playwright、対応する Chromium と Web の依存関係が準備済みの環境で、リポジトリのルートから実行します。既存の Chromium を指定する場合は `PLAYWRIGHT_CHROMIUM_EXECUTABLE` に実行ファイルのパスを設定します。
+
+```sh
+cd web
+npm test
+npm run typecheck
+npm run build
+python3 -B test/recovery.py
+python3 -B test/smoke.py
+```
+
+`recovery.py` は一時プロファイルでビルド済み UI を開きます。Playwright が同一オリジンの要求にローカルのビルド資産、合成 PNG、固定候補で応答します。API、実画像、重み、GPU は使いません。保存完了後、このテストの子孫で一時プロファイルを指定した Chromium 本体を 1 件だけ識別し、PID ファイル記述子に SIGKILL を送ります。一意に特定できない場合は強制終了せずに失敗します。同じプロファイルとオリジンで再起動し、元画像を別名で開き直します。
+
+- 64 × 48 px の画像に、除外した三角形と 10 × 6 px のマスクを作成します。復元前後で JSON、マスク PNG の全 RGBA 画素、校正 2 nm/px、60 画素・240 nm²、集計対象だけの CSV 全文を照合します。
+- 同寸別画像、旧 v1 JSON、未校正、保留、復元の取り消し、個別・全件削除、破損と予備の版、容量不足と保存禁止の模擬、別タブ、遅延書き込み、無効時、狭い画面、キーボード、手動保存と離脱確認を検査します。成功時は `PASS synthetic recovery crash and edges` を表示します。
+- `smoke.py` は従来の操作と離脱確認の回帰用です。実際のディスク枯渇、OS の停止や電源断、別ブラウザーの永続性は対象外です。
+
 ## シナリオと合格条件
 
 | シナリオ | 照合する結果 |
