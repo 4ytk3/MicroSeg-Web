@@ -30,6 +30,8 @@
 }
 .particle-distances button { white-space: normal; }
 .particle-distances [role="status"]:not(:empty) { margin-top: 4px; }
+.particle-box-counts { grid-template-columns: repeat(auto-fit, minmax(6em, 1fr)); padding-block: 4px; }
+.particle-box-counts dt { color: var(--muted); }
 .particle-quantiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .particle-quantiles dd { font-weight: 650; }
 .statistics-empty { margin: 0; color: var(--muted); }

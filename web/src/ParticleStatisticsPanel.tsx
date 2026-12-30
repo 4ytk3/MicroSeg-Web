@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
-import { formatOccupancyPercent, measureParticleOccupancy } from './particleOccupancy';
+import { formatOccupancyPercent, measureParticleFractal, measureParticleOccupancy } from './particleOccupancy';
 import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
@@ -205,6 +205,40 @@ const ParticleOccupancy = memo(function ParticleOccupancy({ sample, width, heigh
   </section>;
 });
 
+const ParticleFractal = memo(function ParticleFractal({ sample, width, height, canHighlight, t, lang }: SampleProps) {
+  const [result, setResult] = useState<ReturnType<typeof measureParticleFractal>>();
+  useLayoutEffect(() => setResult(undefined), [sample, width, height]);
+
+  function summary() {
+    if (result === undefined) return null;
+    if (result === 'limit') return t.aggregationLimit;
+    if (result === null) return t.aggregationInvalid;
+    const { scales, fit } = result;
+    if (!scales.length) return t.noOccupiedPixels;
+    const format = valueFormatter(lang, 6);
+    return <>
+      <div>{fit ? `D = ${format(fit.dimension)} · R² = ${format(fit.rSquared)}`
+        : scales.length < 3 ? t.fewScales : t.constantCounts}</div>
+      <div>{t.boxCounts(scales.length)}</div>
+      <dl className="particle-box-counts">
+        {scales.map(({ size, count }) => <div key={size}>
+          <dt>{size.toLocaleString(lang)} px</dt><dd>{count.toLocaleString(lang)}</dd>
+        </div>)}
+      </dl>
+      <p className="statistics-empty">{t.boxNote}</p>
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.boxDimension}>
+    <div className="statistics-toolbar">
+      <h3>{t.boxDimension}</h3>
+      <button type="button" disabled={!canHighlight}
+        onClick={() => setResult(measureParticleFractal(sample, width, height))}>{t.calculateDimension}</button>
+    </div>
+    <div role="status" aria-atomic="true">{summary()}</div>
+  </section>;
+});
+
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
@@ -253,6 +287,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
       <ParticleOrientation selected={selected} {...measurements} />
     </>}
     <ParticleOccupancy {...measurements} />
+    <ParticleFractal {...measurements} />
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
         <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>

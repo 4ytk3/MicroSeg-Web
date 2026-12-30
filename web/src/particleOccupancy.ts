@@ -1,12 +1,11 @@
 import { boundedParticleSample, scanParticle } from './particleShape.ts';
 import type { Annotation } from './polygon.ts';
 
-/** Count the union of visible, committed particles on the full source grid. */
-export function measureParticleOccupancy(annotations: readonly Annotation[], width: number, height: number) {
+function rasterizeUnion(annotations: readonly Annotation[], width: number, height: number) {
   const sample = boundedParticleSample(annotations, width, height);
   if (sample === null || sample === 'limit') return sample;
   const total = width * height;
-  if (!sample.size) return { occupied: 0, total };
+  if (!sample.size) return { occupied: 0, grid: new Uint8Array(0) };
 
   let grid: Uint8Array;
   try {
@@ -43,7 +42,60 @@ export function measureParticleOccupancy(annotations: readonly Annotation[], wid
       if (grid[i]) occupied++;
     }
   }
-  return { occupied, total };
+  return { occupied, grid };
+}
+
+/** Count the union of visible, committed particles on the full source grid. */
+export function measureParticleOccupancy(annotations: readonly Annotation[], width: number, height: number) {
+  const raster = rasterizeUnion(annotations, width, height);
+  if (raster === null || raster === 'limit') return raster;
+  return { occupied: raster.occupied, total: width * height };
+}
+
+function fitBoxCounts(scales: { size: number; count: number }[]) {
+  const n = scales.length;
+  if (n < 3 || scales[0].count === scales[n - 1].count) return null;
+
+  // With size = 2^i, log2(1/size) = -i. Fit all scales with an intercept.
+  const logs = scales.map(({ count }) => Math.log2(count));
+  const mean = logs.reduce((sum, y) => sum + y, 0) / n;
+  let xx = 0, xy = 0, yy = 0;
+  for (let i = 0; i < n; i++) {
+    const x = (n - 1) / 2 - i;
+    const y = logs[i] - mean;
+    xx += x * x;
+    xy += x * y;
+    yy += y * y;
+  }
+  return { dimension: xy / xx, rSquared: Math.min(1, xy * xy / (xx * yy)) };
+}
+
+/** Finite box counting on the occupied union, anchored at the source origin. */
+export function measureParticleFractal(annotations: readonly Annotation[], width: number, height: number) {
+  const raster = rasterizeUnion(annotations, width, height);
+  if (raster === null || raster === 'limit') return raster;
+  const { grid, occupied } = raster;
+  if (!occupied) return { scales: [], fit: null };
+  const scales = [{ size: 1, count: occupied }];
+  const maxSize = Math.min(width, height);
+  for (let size = 2; size <= maxSize; size *= 2) {
+    // Compact 2×2 boxes in place. Each output replaces only already-read cells.
+    let out = 0, count = 0;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        const i = y * width + x;
+        const right = x + 1 < width;
+        const hit = grid[i] || (right && grid[i + 1])
+          || (y + 1 < height && (grid[i + width] || (right && grid[i + width + 1])));
+        grid[out++] = hit ? 1 : 0;
+        if (hit) count++;
+      }
+    }
+    scales.push({ size, count });
+    width = Math.ceil(width / 2);
+    height = Math.ceil(height / 2);
+  }
+  return { scales, fit: fitBoxCounts(scales) };
 }
 
 export function formatOccupancyPercent(occupied: number, total: number, lang: string) {

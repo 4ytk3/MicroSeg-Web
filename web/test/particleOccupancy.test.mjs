@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editMaskSegment } from '../src/editableMask.ts';
-import { formatOccupancyPercent, measureParticleOccupancy as measure } from '../src/particleOccupancy.ts';
+import {
+  formatOccupancyPercent, measureParticleFractal as fractal, measureParticleOccupancy as measure,
+} from '../src/particleOccupancy.ts';
 
 function mask(id, width, height, cells) {
   const pixels = new Uint8Array(width * height);
@@ -85,4 +87,73 @@ test('128 large overlapping polygons need only span updates and a single image s
   // Over two billion covered cells if each annotation were expanded individually.
   const items = Array.from({ length: 128 }, (_, i) => rectangle(i + 1, 0, 0, 1, 16_000_000));
   assert.deepEqual(measure(items, 1, 16_000_000), { occupied: 16_000_000, total: 16_000_000 });
+});
+
+test('a filled dyadic square and a one-pixel column give dimensions two and one', () => {
+  for (const dimension of [2, 1]) {
+    const width = dimension === 2 ? 16 : 1;
+    const result = fractal([rectangle(1, 0, 0, width, 16)], 16, 16);
+    assert.deepEqual(result.scales, [1, 2, 4, 8, 16].map(size => ({ size, count: (16 / size) ** dimension })));
+    assert.equal(result.fit.dimension, dimension);
+    assert.equal(result.fit.rSquared, 1);
+  }
+});
+
+test('dyadic Sierpinski mask has three occupied children per box', () => {
+  const cells = [];
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) if ((x & y) === 0) cells.push([x, y]);
+  }
+  const result = fractal([mask(1, 32, 32, cells)], 32, 32);
+  assert.deepEqual(result.scales.map(s => s.count), [243, 81, 27, 9, 3, 1]);
+  assert.ok(Math.abs(result.fit.dimension - Math.log2(3)) < 1e-12);
+  assert.ok(Math.abs(result.fit.rSquared - 1) < 1e-12);
+});
+
+test('odd images keep partial boxes at the right and bottom and fit every scale', () => {
+  const full = fractal([rectangle(1, 0, 0, 7, 5)], 7, 5);
+  assert.deepEqual(full.scales, [{ size: 1, count: 35 }, { size: 2, count: 12 }, { size: 4, count: 4 }]);
+  assert.ok(Math.abs(full.fit.dimension - 1.5646415084724832) < 1e-12);
+  assert.ok(Math.abs(full.fit.rSquared - 0.9999437769433953) < 1e-12);
+  // Transposed column meets the mask and the last row, with an unoccupied margin at the top.
+  const items = [rectangle(1, 4, 1, 1, 6), mask(2, 5, 7, [[4, 6], [0, 6]]),
+    rectangle(3, 0, 6, 5, 1), { ...rectangle(4, 0, 0, 5, 7), excluded: true }];
+  assert.deepEqual(fractal(items, 5, 7).scales.map(s => s.count), [10, 6, 3]);
+});
+
+test('same-area brush edits change box counts on the fixed source grid', () => {
+  const item = mask(1, 35, 8, [[30, 1], [31, 1]]);
+  const erased = editMaskSegment(item.mask, { x: 31, y: 1 }, { x: 31, y: 1 }, 0);
+  const moved = editMaskSegment(erased, { x: 32, y: 1 }, { x: 32, y: 1 }, 1);
+  const result = fractal([{ ...item, mask: moved }], 35, 8);
+  assert.deepEqual(result.scales.map(s => s.count), [2, 2, 2, 2]);
+  assert.equal(result.fit, null);
+  const original = fractal([item], 35, 8);
+  assert.deepEqual(original.scales.map(s => s.count), [2, 1, 1, 1]);
+  // Keep repeated counts in the fit, even after the boxes merge.
+  assert.deepEqual(original.fit, { dimension: 0.3, rSquared: 0.6 });
+});
+
+test('empty, constant or fewer than three scales have no dimension or R²', () => {
+  for (const [items, width, counts] of [
+    [[], 8, []],
+    [[mask(1, 8, 8, []), { ...rectangle(2, 0, 0, 8, 8), excluded: true }], 8, []],
+    [[rectangle(1, 1, 2, 1, 1)], 8, [1, 1, 1, 1]],
+    [[rectangle(1, 0, 0, 3, 8)], 3, [24, 8]],
+  ]) {
+    const result = fractal(items, width, 8);
+    assert.deepEqual(result.scales.map(s => s.count), counts);
+    assert.equal(result.fit, null);
+  }
+});
+
+test('box counting rejects stale geometry and applies occupancy bounds before scanning', () => {
+  const full = rectangle(1, 0, 0, 8, 8);
+  assert.equal(fractal([full, { ...full, id: 2, pixels: 1 }], 8, 8), null);
+  assert.equal(fractal([], 4001, 4000), null);
+  const items = Array.from({ length: 129 }, (_, i) => ({ ...full, id: i + 1, get mask() { assert.fail(); } }));
+  assert.equal(fractal(items, 8, 8), 'limit');
+  assert.equal(fractal(items.slice(0, 10), 4000, 4000), 'limit');
+  const overlap = Array.from({ length: 128 }, (_, i) => ({ ...full, id: i + 1 }));
+  assert.deepEqual(fractal(overlap, 8, 8).scales.map(s => s.count), [64, 16, 4, 1]);
 });
