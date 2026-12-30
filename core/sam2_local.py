@@ -201,6 +201,9 @@ class Sam21LocalAdapter(LocalAdapter):
         self._image = Image
 
     def predict(self, request: Request) -> tuple[BinaryMask, ...]:
+        return self.predict_with_scores(request)[0]
+
+    def predict_with_scores(self, request: Request) -> tuple[tuple[BinaryMask, ...], tuple[float, ...]]:
         if self._model is None:
             raise ModelUnavailableError("local SAM 2.1 is unavailable after a CUDA failure")
         try:
@@ -213,7 +216,7 @@ class Sam21LocalAdapter(LocalAdapter):
         # Raise outside the handler so the failed forward's tensors aren't retained.
         raise ModelUnavailableError(message)
 
-    def _predict(self, request: Request) -> tuple[BinaryMask, ...]:
+    def _predict(self, request: Request) -> tuple[tuple[BinaryMask, ...], tuple[float, ...]]:
         image = request.image
         rgb = self._image.frombytes("L", (image.width, image.height), image.pixels).convert("RGB")
 
@@ -259,5 +262,7 @@ class Sam21LocalAdapter(LocalAdapter):
             )
             if masks.shape != (1, scores.shape[-1], image.height, image.width):
                 raise ValueError("postprocessed masks do not match the original image")
-            order = scores[0, 0].argsort(descending=True, stable=True)
-            return tuple(tuple(map(tuple, mask)) for mask in masks[0, order].tolist())
+            candidate_scores = scores[0, 0]
+            order = candidate_scores.argsort(descending=True, stable=True)
+            ranked_masks = tuple(tuple(map(tuple, mask)) for mask in masks[0, order].tolist())
+            return ranked_masks, tuple(candidate_scores[order].tolist())

@@ -240,9 +240,15 @@ class SamIntegrationTests(unittest.TestCase):
         logits[0, 0, 0, :20, :20] = 1
         logits[0, 0, 0, 6:10, 6:10] = -1
         logits[0, 0, 1, 4:24, 2:22] = 1
-        outputs = SimpleNamespace(pred_masks=logits, iou_scores=torch.tensor([[[0.5, 1.0, 0.5]]]))
+        outputs = SimpleNamespace(pred_masks=logits, iou_scores=torch.tensor([[[-0.5, 1.25, -0.5]]]))
         with patch.object(adapter._sam, "forward", return_value=outputs) as forward:
-            first, second, third = self.suggest(adapter, request)
+            masks, scores = adapter.predict_with_scores(request)
+            forward.assert_called_once()
+            self.assertEqual(scores, (1.25, -0.5, -0.5))
+            forward.reset_mock()
+            self.assertEqual(self.suggest(adapter, request), masks)
+            forward.assert_called_once()
+        first, second, third = masks
         kwargs = forward.call_args.kwargs
         pixels = kwargs["pixel_values"]
         self.assertEqual(pixels.shape, (1, 3, 32, 32))
