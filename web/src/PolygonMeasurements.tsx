@@ -4,7 +4,8 @@ import type { Copy } from './copy';
 import { ParticleStatisticsPanel, type StatisticsControls } from './ParticleStatisticsPanel';
 import { editPolygons, removeAnnotation, parseCalibration, type EditorState, type Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
-import { PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
+import { ImageJImport } from './ImageJImport';
+import { ImageJExport, PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
 
 type Props = {
   id: string;
@@ -17,11 +18,12 @@ type Props = {
   hidden: ReadonlySet<number>;
   statistics: StatisticsControls;
   scaleBar: ReactNode;
+  imageJ: { scope: string; disabled: boolean; current: () => boolean };
   toggleVisibility: (id: number) => void;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics, scaleBar }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics, scaleBar, imageJ }: Props) {
   const exportButton = useRef<HTMLButtonElement>(null);
   const exportMenu = useRef<HTMLDivElement>(null);
   const focusAfterDelete = useRef<HTMLButtonElement | null>(null);
@@ -143,9 +145,13 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
           <PolygonCsvExport field={id} lang={lang} disabled={drawing || included.length === 0}
             polygons={editor.polygons} scale={calibration} />
           <PolygonMaskExport key={selected?.id} field={id} lang={lang} disabled={drawing}
-            polygon={editor.polygons.find(item => item.id === editor.selected)}
+            polygon={committedSelection}
             name={selected ? annotationName(selected) : undefined} width={width} height={height} />
+          <ImageJExport key={`roi-${selected?.id}`} field={id} lang={lang} disabled={imageJ.disabled}
+            polygon={committedSelection} width={width} height={height} />
         </div>
+        <ImageJImport key={imageJ.scope} t={t} editor={editor} width={width} height={height}
+          disabled={imageJ.disabled} current={imageJ.current} change={change} />
       </div>
     </div>
   );

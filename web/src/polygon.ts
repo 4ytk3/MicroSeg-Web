@@ -175,6 +175,11 @@ export function editPolygons(state: EditorState, polygons: Annotation[], selecte
   return boundHistory({ ...state, polygons, selected, past: [...state.past, snapshot(state)], future: [] }, state);
 }
 
+export function appendPolygon(state: EditorState, points: Point[], pixels: number): EditorState {
+  const polygon = { id: state.nextId, points, pixels, excluded: false };
+  return { ...editPolygons(state, [...state.polygons, polygon], polygon.id), draft: null, nextId: polygon.id + 1 };
+}
+
 export function removeAnnotation(state: EditorState, id: number): EditorState {
   return editPolygons(state, state.polygons.filter(item => item.id !== id), state.selected === id ? null : state.selected);
 }

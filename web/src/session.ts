@@ -14,7 +14,7 @@ const METRIC = {
 export const SESSION_MAX_BYTES = 256 * 1024;
 const MASK_SESSION_MAX_BYTES = 24 * 1024 * 1024;
 const MAX_POLYGONS = 128;
-const MAX_VERTICES = 256;
+export const MAX_VERTICES = 256;
 const MAX_TOTAL_VERTICES = 4096;
 const MAX_WORK = 4_000_000;
 // Reserve space for the document header, 128 annotation records and 4,096
@@ -170,6 +170,14 @@ function checkedSession({ width, height }: Pick<Source, 'width' | 'height'>, edi
   const bytes = new TextEncoder().encode(JSON.stringify(document)).length;
   if (bytes + dataBytes > sessionByteLimit(version)) limit();
   return document;
+}
+
+// Preflight imported vertices against both session formats before rasterization.
+export function checkPolygonAddition(source: Pick<Source, 'width' | 'height'>, editor: EditorState, points: Point[]) {
+  const id = editor.nextId;
+  if (editor.polygons.length >= MAX_POLYGONS || id >= Number.MAX_SAFE_INTEGER) limit();
+  const polygons = [...editor.polygons, { id, excluded: false, points, pixels: 0 }];
+  checkedSession(source, { ...editor, polygons, selected: id, nextId: id + 1 });
 }
 
 export function preservesSessionGeometry(source: Pick<Source, 'width' | 'height'>, before: EditorState,

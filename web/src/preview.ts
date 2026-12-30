@@ -34,6 +34,8 @@ export async function postOriginal(
 ) {
   if (!token) throw new PreviewError(401);
   if (file.size > MAX_BYTES) throw new PreviewError(413);
+  // An ROI dropped onto the image workspace must also stay in the browser.
+  if (/\.roi$/i.test(file.name)) throw new PreviewError(415);
 
   const response = await send(endpoint, {
     method: 'POST',
