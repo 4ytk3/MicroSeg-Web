@@ -1243,7 +1243,11 @@ def run():
         load_json(sidecar)
         expect(page.get_by_role("alert")).to_contain_text("different original image")
         expect(calibration_a).to_have_value("7")
-        assert page.evaluate("localStorage.length") == 0
+        assert page.evaluate("Object.fromEntries(Object.entries(localStorage))") == {
+            "microseg.ui.v1.wheelMode": "auto",
+            "microseg.ui.v1.theme": "light",
+            "microseg.ui.v1.lang": "en",
+        }
         assert page.evaluate("sessionStorage.length") == 1
         assert requests == [
             source_a, source_b, b"invalid", b"invalid", source_a,
@@ -1491,6 +1495,8 @@ def desktop_filmstrip(page, source):
 
 def filmstrip(page, source_a, source_b, same_size):
     page.set_viewport_size({"width": 390, "height": 800})
+    # Earlier tests may leave light mode enabled. Start the dark-to-light check from the default theme.
+    page.evaluate("localStorage.removeItem('microseg.ui.v1.theme')")
     page.goto(f"{ORIGIN}/?filmstrip#token={TOKEN}")
     setting(page, "EN")
     # Pause an authenticated response or an already-created blob during decode.

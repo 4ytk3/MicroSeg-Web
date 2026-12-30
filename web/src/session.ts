@@ -140,7 +140,7 @@ export function canAcceptMask({ width, height }: Pick<Source, 'width' | 'height'
   }
 }
 
-async function hashOriginal(file: File) {
+export async function hashOriginal(file: File) {
   if (file.size > MAX_BYTES) limit();
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -186,6 +186,10 @@ export function preservesSessionGeometry(source: Pick<Source, 'width' | 'height'
 }
 
 export async function encodeSession(source: Source, editor: EditorState) {
+  return JSON.stringify(await sessionDocument(source, editor));
+}
+
+export async function sessionDocument(source: Source, editor: EditorState) {
   if (editor.draft !== null) throw new SessionError('sessionDraft');
   if (Number.isNaN(parseCalibration(editor.calibration))) throw new SessionError('sessionCalibration');
   const { width, height } = bounds(source.width, source.height);
@@ -195,7 +199,7 @@ export async function encodeSession(source: Source, editor: EditorState) {
     return 'mask' in item ? { ...shape, mask: encodeMask(materializeMask(item.mask), width, height) } : shape;
   });
   document.image.sha256 = await hashOriginal(source.file);
-  return JSON.stringify(document);
+  return document;
 }
 
 export async function loadSession(file: Blob, source: Source): Promise<EditorState> {

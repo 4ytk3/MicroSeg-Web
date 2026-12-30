@@ -333,3 +333,21 @@ footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1p
   margin: 0; padding-inline-start: 18px; color: var(--warning);
   max-height: 108px; overflow: auto; overflow-wrap: anywhere;
 }
+
+.recovery-settings {
+  display: grid; gap: 6px; width: min(290px, calc(100vw - 32px));
+  padding: 8px 4px 2px; border-top: 1px solid var(--line);
+}
+.recovery-settings label { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.recovery-settings p { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+.draft-trigger, .draft-state { font-size: 12px; align-self: center; }
+.draft-state { color: var(--muted); white-space: nowrap; }
+.draft-state:empty { display: none; }
+.draft-trigger time { display: none; }
+@media (width >= 960px) {
+  .focus .draft-trigger time { display: inline; font-size: 11px; color: var(--muted); }
+}
+.draft-trigger { min-height: 28px; padding: 2px 6px; color: var(--active-pane); }
+.recovery-version { display: grid; grid-template-columns: auto auto; gap: 4px; padding: 4px; border-bottom: 1px solid var(--line); }
+.recovery-version time { grid-column: 1 / -1; color: var(--muted); font-variant-numeric: tabular-nums; }
+.recovery-menu button { justify-content: center; }

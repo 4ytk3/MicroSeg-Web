@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
@@ -46,6 +46,8 @@ type Props = {
   open: () => void;
   save: () => void;
   load: () => void;
+  recovery?: ReactNode;
+  recoveryError?: string;
   fileBusy: boolean;
   fileFeedback: FileFeedback;
   update: (change: (view: Transform) => Transform) => void;
@@ -77,7 +79,7 @@ export function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -147,11 +149,15 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   }, [polygonWarning]);
 
   useLayoutEffect(() => {
-    if ((pending || error != null || notice) && details.current) details.current.scrollTop = 0;
-  }, [pending, error, notice]);
+    if ((pending || error != null || notice || recoveryError) && details.current) details.current.scrollTop = 0;
+  }, [pending, error, notice, recoveryError]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = viewport.current!;
+    // A session restore remounts this pane. Keep the image at its fitted
+    // dimensions on the first paint, before the observer's first callback.
+    const { width, height } = node.getBoundingClientRect();
+    setSize({ width, height });
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
     observer.observe(node);
     return () => observer.disconnect();
@@ -569,6 +575,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             <IconButton icon="replace" label={t.replace} onClick={open} />
             <IconButton icon="save" label={t.saveSession} disabled={fileBusy} onClick={save} />
             <IconButton icon="load" label={t.loadSession} disabled={fileBusy} onClick={load} />
+            {recovery}
           </div>
         </>}
       </div>
@@ -680,7 +687,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           </div>
         </>}
       </div>
-      <div className="pane-details" ref={details} tabIndex={polygonWarning || pending || error != null || notice ? 0 : undefined}>
+      <div className="pane-details" ref={details} tabIndex={polygonWarning || pending || error != null || notice || recoveryError ? 0 : undefined}>
+        {recoveryError && <div className="pane-message error" role="alert">{recoveryError}</div>}
         {polygonWarning && <p className="editor-error error" role="alert">{t[polygonWarning.key]}</p>}
         {pending && <div className="pane-message" role="status">{t.loading}</div>}
         {error != null && <div className="pane-message error" role="alert">{previewErrorText(error, t)}</div>}
