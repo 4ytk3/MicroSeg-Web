@@ -24,8 +24,9 @@ function scanMask({ width, height, pixels, tiles }: EditableMask, addSpan: AddSp
   if (!maskSizeSupported(width, height) || !(pixels instanceof Uint8Array) || pixels.length !== width * height) {
     return false;
   }
+  if (tiles !== undefined && !(tiles instanceof Map)) return false;
   for (const [row, columns] of tiles ?? []) {
-    if (!Number.isInteger(row) || row < 0 || row * TILE_SIZE >= height) return false;
+    if (!Number.isInteger(row) || row < 0 || row * TILE_SIZE >= height || !(columns instanceof Map)) return false;
     for (const [column, tile] of columns) {
       if (!Number.isInteger(column) || column < 0 || column * TILE_SIZE >= width
         || !(tile instanceof Uint8Array) || tile.length !== TILE_SIZE ** 2) return false;

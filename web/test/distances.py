@@ -4,6 +4,7 @@ import hashlib
 import json
 import mimetypes
 import os
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -12,21 +13,22 @@ from morphology import HEIGHT, WIDTH, choose, download, mask
 from smoke import DIST, ORIGIN, TOKEN, export_controls, object_action, png, setting
 
 
-def run():
+@contextmanager
+def distance_viewer():
     image = png(WIDTH, HEIGHT, b"\x25\x35\x45")
     replacement = png(WIDTH, HEIGHT, b"\x26\x36\x46")
     polygon = {"id": 2, "excluded": False, "points": [
         {"x": x, "y": y} for x, y in ((13, 14), (14, 14), (14, 15), (13, 15))
     ]}
 
-    def session(source, x):
+    def session(source, x, selected=1):
         return json.dumps({
             "format": "microseg.session", "version": 2,
             "image": {"width": WIDTH, "height": HEIGHT, "sha256": hashlib.sha256(source).hexdigest()},
             "metric": {"definition": "pixel-center-including-boundary", "version": 1,
                        "coordinateUnit": "px", "pixelAreaUnit": "px²",
                        "calibrationUnit": "nm/px", "calibratedAreaUnit": "nm²"},
-            "nextId": 6, "selected": 1, "calibration": 2,
+            "nextId": 6, "selected": selected, "calibration": 2,
             "polygons": [mask(1, [(10, 10)]), polygon, mask(3, [(x, 10)]),
                          mask(4, [(10, 10)], excluded=True), mask(5, [])],
         }).encode()
@@ -57,6 +59,16 @@ def run():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("dialog", lambda dialog: dialog.accept())
+        page.goto(f"{ORIGIN}/#token={TOKEN}")
+        choose(page, page.get_by_role("button", name="画像を開く", exact=True), "synthetic.png", "image/png", image)
+        expect(page.get_by_alt_text("synthetic.png", exact=True)).to_be_visible()
+        yield page, image, replacement, session
+        assert not errors, errors
+        browser.close()
+
+
+def run():
+    with distance_viewer() as (page, image, replacement, session):
 
         def button(name, scope=page):
             return scope.get_by_role("button", name=name, exact=True)
@@ -64,10 +76,7 @@ def run():
         def load(label, data):
             choose(page, button(label), "distances.json", "application/json", data)
 
-        page.goto(f"{ORIGIN}/#token={TOKEN}")
-        choose(page, button("画像を開く"), "synthetic.png", "image/png", image)
         picture = page.get_by_alt_text("synthetic.png", exact=True)
-        expect(picture).to_be_visible()
         load("編集内容を読み込む", session(image, 12))
         expect(page.get_by_text("セッションを読み込みました。", exact=True)).to_be_visible()
         button("粒子統計").press("Enter")
@@ -192,8 +201,6 @@ def run():
         expect(result).to_be_empty()
         calculate.click()
         expect(result).to_have_text("Nearest neighbor · Mask 3 · 8 nm")
-        assert not errors, errors
-        browser.close()
     print("PASS synthetic particle distances")
 
 
