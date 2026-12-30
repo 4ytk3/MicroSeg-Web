@@ -2,12 +2,13 @@ import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 're
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
 import {
-  formatOccupancyPercent, measureParticleFractal, measureParticleOccupancy, measureParticlePeriodicity,
+  formatOccupancyPercent, measureParticleFractal, measureParticleOccupancy, measureParticlePeriodicity, measureParticleRoi,
 } from './particleOccupancy';
 import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
+import { calibratedArea } from './polygonExport';
 import './particleStatistics.css';
 
 type Bin = ParticleSizeDistribution['histogram'][number];
@@ -207,6 +208,41 @@ const ParticleOccupancy = memo(function ParticleOccupancy({ sample, width, heigh
   </section>;
 });
 
+const ParticleRoi = memo(function ParticleRoi({ sample, selected, width, height, scale, canHighlight, t, lang }:
+  SampleProps & { selected?: Annotation }) {
+  const [result, setResult] = useState<ReturnType<typeof measureParticleRoi>>();
+  useLayoutEffect(() => setResult(undefined), [sample, selected, width, height, scale]);
+  const roi = selected && selected.pixels > 0 && sample.includes(selected) ? selected : null;
+
+  function summary() {
+    if (result === undefined) return null;
+    if (result === 'limit') return t.aggregationLimit;
+    if (result === null) return t.aggregationInvalid;
+    const { roiId, count, occupied, total } = result;
+    const format = valueFormatter(lang, 6);
+    const area = (pixels: number) => {
+      const nm = calibratedArea(pixels, scale);
+      return `${pixels.toLocaleString(lang)} px²` + (nm === null ? '' : ` · ${format(nm)} nm²`);
+    };
+    return <>
+      <div>ROI {roiId} · {t.roiOccupancy} {formatOccupancyPercent(occupied, total, lang)}</div>
+      <div>{t.roiIntersections} · {count.toLocaleString(lang)}</div>
+      <div>{t.occupiedArea} · {area(occupied)}</div>
+      <div>{t.roiArea} · {area(total)}</div>
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.roiAnalysis}>
+    <div className="statistics-toolbar">
+      <h3>{t.roiAnalysis}</h3>
+      <button type="button" disabled={!canHighlight || !roi}
+        onClick={() => roi && setResult(measureParticleRoi(sample, roi.id, width, height))}>{t.calculateRoi}</button>
+    </div>
+    {!roi && <p className="statistics-empty">{t.selectRoi}</p>}
+    <div role="status" aria-atomic="true">{summary()}</div>
+  </section>;
+});
+
 const ParticleFractal = memo(function ParticleFractal({ sample, width, height, canHighlight, t, lang }: SampleProps) {
   const [result, setResult] = useState<ReturnType<typeof measureParticleFractal>>();
   useLayoutEffect(() => setResult(undefined), [sample, width, height]);
@@ -276,8 +312,8 @@ const ParticlePeriodicity = memo(function ParticlePeriodicity({ sample, width, h
 
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
-  const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
-    [annotations, hidden]);
+  const visible = useMemo(() => annotations.filter(item => !hidden.has(item.id)), [annotations, hidden]);
+  const sample = useMemo(() => visible.filter(item => !item.excluded && item.pixels > 0), [visible]);
   const measurements = { sample, width, height, scale, canHighlight, t, lang };
   // Use the committed annotation. Pointer previews and zoom do not change its geometry.
   const shape = useMemo(() => selected ? measureParticleShape(selected, width, height, scale) : null,
@@ -324,6 +360,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
     <ParticleOccupancy {...measurements} />
     <ParticleFractal {...measurements} />
     <ParticlePeriodicity {...measurements} />
+    <ParticleRoi {...measurements} sample={visible} selected={selected} />
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
         <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
