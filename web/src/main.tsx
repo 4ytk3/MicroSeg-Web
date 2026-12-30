@@ -68,6 +68,7 @@ function App() {
   const heldSpace = useRef<HeldSpace | null>(null);
   const language = useRef(lang);
   const [active, setActive] = useState<Field>('A');
+  const [maskOpacity, setMaskOpacity] = useState<Record<Field, number>>({ A: 100, B: 100 });
   const activeField = useRef<Field>('A');
   const fieldSwitches = useRef(0);
   const [state, setState] = useState<Record<ImageId, FieldState>>(() => ({ 1: emptyField(), 2: emptyField() }));
@@ -634,6 +635,8 @@ function App() {
                   image={pane.image} token={token} suggestionScope={`${switched}:${pane.replacementRevision}:${!!pane.pending}:${!!pane.sessionBusy}:${showInspector}`}
                   suggestionDisabled={suggestionDisabled} currentSuggestion={currentSuggestion}
                   view={pane.view} editor={pane.editor} hidden={pane.hidden}
+                  maskOpacity={maskOpacity[id]}
+                  setMaskOpacity={opacity => setMaskOpacity(old => ({ ...old, [id]: opacity }))}
                   toggleVisibility={annotation => changePane(previous => {
                     const hidden = new Set(previous.hidden);
                     if (!hidden.delete(annotation)) hidden.add(annotation);

@@ -1,6 +1,7 @@
 export const copy = {
   ja: {
     annotations: '注釈', mask: 'マスク', maskTools: 'マスク操作', suggestTools: 'マスク候補', model: 'モデル',
+    maskOpacity: 'マスクの不透明度',
     positive: '前景点', negative: '背景点', box: '矩形', addPixel: '画素を追加', removePixel: '画素を削除',
     dilate: '1 px 膨張', erode: '1 px 収縮', fillHoles: '穴を埋める',
     stopBrush: 'ブラシを終了', suggest: '候補を取得', cancelSuggestion: '候補操作をキャンセル',
@@ -88,6 +89,7 @@ export const copy = {
   },
   en: {
     annotations: 'Annotations', mask: 'Mask', maskTools: 'Mask tools', suggestTools: 'Mask suggestions', model: 'Model',
+    maskOpacity: 'Mask opacity',
     positive: 'Positive point', negative: 'Negative point', box: 'Box', addPixel: 'Add pixels', removePixel: 'Remove pixels',
     dilate: 'Dilate 1 px', erode: 'Erode 1 px', fillHoles: 'Fill holes',
     stopBrush: 'Exit brush', suggest: 'Get suggestions', cancelSuggestion: 'Cancel suggestions',

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { MaskRaster, type MaskLayer } from './maskRaster';
 import type { EditorState } from './polygon';
 import type { Preview } from './preview';
@@ -12,6 +12,7 @@ type Props = {
   hidden: ReadonlySet<number>;
   tools: ReturnType<typeof useMaskTools>;
   highlighted: ReadonlySet<number> | null;
+  opacity: number;
 };
 
 const colors = {
@@ -24,7 +25,7 @@ const colors = {
   selectedHighlighted: [181, 195, 255, 225],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
@@ -32,6 +33,14 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
   const proposal = show ? candidates[candidate] : undefined;
   const brushing = tool === 'addPixel' || tool === 'removePixel';
   const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item && !hidden.has(item.id))) || (brushing && tools.selected));
+  // The raster cache compares color references when deciding which tiles to redraw.
+  const fills = useMemo(() => {
+    const fade = ([r, g, b, a]: MaskLayer['color']): MaskLayer['color'] => [r, g, b, Math.round(a * opacity / 100)];
+    return {
+      selected: fade(colors.selected), selectedExcluded: fade(colors.selectedExcluded),
+      included: fade(colors.included), excluded: fade(colors.excluded),
+    };
+  }, [opacity]);
 
   useLayoutEffect(() => {
     const node = canvas.current;
@@ -50,8 +59,9 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
     if ((overlay || brushing) && tools.selected) {
       const activeStroke = stroke?.target === tools.selected ? stroke : undefined;
       const selectedHighlighted = overlay && !tools.selected.excluded && highlighted?.has(tools.selected.id);
-      const selectedColor = tools.selected.excluded ? colors.selectedExcluded
-        : selectedHighlighted ? colors.selectedHighlighted : colors.selected;
+      const selectedColors = brushing ? colors : fills;
+      const selectedColor = tools.selected.excluded ? selectedColors.selectedExcluded
+        : selectedHighlighted ? colors.selectedHighlighted : selectedColors.selected;
       const target = activeStroke || selectedHighlighted ? layers : remaining;
       target.push({ mask: activeStroke?.mask ?? tools.selected.mask, color: selectedColor });
     }
@@ -62,14 +72,14 @@ export function MaskOverlay({ image: { width, height }, style, scale, editor, hi
           if (!item.excluded && highlighted?.has(item.id)) {
             layers.push({ mask: item.mask, color: colors.highlighted });
           } else {
-            remaining.push({ mask: item.mask, color: item.excluded ? colors.excluded : colors.included });
+            remaining.push({ mask: item.mask, color: item.excluded ? fills.excluded : fills.included });
           }
         }
       }
     }
     layers.push(...remaining);
     raster.current.renderer.render(layers);
-  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted]);
+  }, [width, height, polygons, overlay, selected, tools.selected, brushing, stroke, proposal, hidden, hasMasks, highlighted, fills]);
 
   return <>
     {hasMasks && <canvas aria-hidden="true" className="mask-overlay" ref={canvas} width={width} height={height} style={style} />}

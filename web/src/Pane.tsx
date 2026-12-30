@@ -38,6 +38,8 @@ type Props = {
   currentSuggestion: () => boolean;
   view: Transform;
   editor: EditorState;
+  maskOpacity: number;
+  setMaskOpacity: (opacity: number) => void;
   hidden: ReadonlySet<number>;
   toggleVisibility: (id: number) => void;
   t: Copy;
@@ -83,7 +85,7 @@ export function previewErrorText(error: unknown, t: Copy) {
 }
 
 export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
-  token, suggestionScope, suggestionDisabled, currentSuggestion }: Props) {
+  token, suggestionScope, suggestionDisabled, currentSuggestion, maskOpacity, setMaskOpacity }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const imageNode = useRef<HTMLImageElement>(null);
@@ -645,7 +647,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <>
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
-              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted} />}
+              scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted} opacity={maskOpacity} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
@@ -726,6 +728,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
             morphologyEnabled={morphologyEnabled} morph={morph}
             expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
+            opacity={maskOpacity} onOpacityChange={setMaskOpacity}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
