@@ -5,7 +5,7 @@ import type { EditorState } from './polygon';
 import type { Preview } from './preview';
 
 type Field = { image?: Preview; editor: EditorState; sessionRevision: number };
-type Tracker = { writer: DraftWriter; editor: EditorState; sessionRevision: number };
+type Tracker = { writer: DraftWriter; editor: EditorState; sessionRevision: number; deletions: number };
 export type DraftView = {
   offers: Offer[];
   later?: boolean;
@@ -122,13 +122,14 @@ export function useDrafts(fields: Record<number, Field>) {
       const writer = new DraftWriter(image,
         (draft, last, current) => writeDraft(epoch, draft, last, current),
         status => update(image, { status }));
-      const tracker = { writer, editor, sessionRevision };
+      const tracker = { writer, editor, sessionRevision, deletions: 0 };
       active.set(image, tracker);
       update(image, { status: undefined });
+      // A lookup started before a deletion can still contain the deleted row.
       void findDrafts(image).then(result => {
-        if (active.get(image) === tracker) update(image, { ...result, unavailable: false });
+        if (active.get(image) === tracker && tracker.deletions === 0) update(image, { ...result, unavailable: false });
       }, () => {
-        if (active.get(image) === tracker) update(image, { unavailable: true });
+        if (active.get(image) === tracker && tracker.deletions === 0) update(image, { unavailable: true });
       });
     }
     for (const [image, tracker] of active) {
@@ -144,20 +145,26 @@ export function useDrafts(fields: Record<number, Field>) {
   }, [fields, epoch]);
 
   async function remove(image: Preview, record: Draft) {
-    if (!epoch) return;
     const tracker = trackers.current.get(image);
+    if (!epoch || !tracker) return;
     try {
       await deleteDraft(epoch, record);
-      if (trackers.current.get(image) !== tracker) return;
-      setViews(previous => {
-        const view = previous.get(image);
-        if (!view) return previous;
-        const offers = view.offers.filter(item => item.record.id !== record.id);
-        return new Map(previous).set(image, { ...view, offers });
-      });
     } catch {
       if (trackers.current.get(image) === tracker) update(image, { unavailable: true });
+      return;
     }
+    if (trackers.current.get(image) !== tracker) return;
+    const deletion = ++tracker.deletions;
+    // Damage can come from rows that never produced an offer.
+    const damaged = await findDrafts(image).then(result => result.damaged, () => undefined);
+    if (trackers.current.get(image) !== tracker) return;
+    const currentDamage = deletion === tracker.deletions ? damaged : undefined;
+    setViews(previous => {
+      const view = previous.get(image);
+      if (!view) return previous;
+      const offers = view.offers.filter(item => item.record.id !== record.id);
+      return new Map(previous).set(image, { ...view, offers, damaged: currentDamage ?? view.damaged });
+    });
   }
 
   function defer(image: Preview) {
