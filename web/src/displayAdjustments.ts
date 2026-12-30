@@ -1,6 +1,13 @@
-export type DisplayAdjustments = { contrast: number; denoise: boolean };
+import type { FrequencyMode } from './frequency';
 
-export const ORIGINAL_DISPLAY: DisplayAdjustments = { contrast: 100, denoise: false };
+export type DisplayAdjustments = {
+  contrast: number;
+  denoise: boolean;
+  frequency: 'off' | FrequencyMode;
+  cutoff: number;
+};
+
+export const ORIGINAL_DISPLAY: DisplayAdjustments = { contrast: 100, denoise: false, frequency: 'off', cutoff: 0.1 };
 
 export function reducePreviewNoise({ data, width, height }: Pick<ImageData, 'data' | 'width' | 'height'>) {
   const stride = width * 4;
