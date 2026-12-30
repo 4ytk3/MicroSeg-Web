@@ -50,6 +50,58 @@ test('histogram and range selection agree at an internal edge, ties and the samp
   assert.ok(sparse.histogram.filter(bin => !bin.count).every(bin => bin.fraction === 0));
 });
 
+test('calibration preserves exact-edge membership, histogram weights and selection IDs', () => {
+  const annotations = [annotation(3, 9), annotation(2, 4), annotation(1, 1)];
+  for (const weighting of ['count', 'area']) {
+    for (const scale of [null, 0.3, 1.1, 2.5]) {
+      const result = particleSizeDistribution(annotations, { weighting, scale, binCount: 2 });
+      const [left, right] = result.histogram;
+      assert.equal(result.unit, scale === null ? 'px' : 'nm');
+      assert.deepEqual([left.ids, right.ids], [[1], [2, 3]]);
+      assert.deepEqual([left.fraction, right.fraction], weighting === 'count' ? [1 / 3, 2 / 3] : [1 / 14, 13 / 14]);
+      assert.equal(left.max, diameter(4) * (scale ?? 1));
+      assert.equal(right.min, left.max);
+      for (const bin of result.histogram) assert.deepEqual(selectParticleIds(result, bin), bin.ids);
+    }
+  }
+});
+
+test('nearby pixel areas on each side of an exact edge remain distinct from ties', () => {
+  const root = 50_000_000;
+  const middle = root ** 2;
+  const annotations = [annotation(90, middle), annotation(9, middle + 1), annotation(8, (root + 1) ** 2),
+    annotation(7, middle - 1), annotation(6, middle), annotation(2, (root - 1) ** 2)];
+  for (const weighting of ['count', 'area']) {
+    const raw = particleSizeDistribution(annotations, { weighting, binCount: 2 });
+    assert.deepEqual(raw.histogram.map(bin => bin.ids), [[2, 7], [6, 90, 9, 8]]);
+    assert.equal(raw.cumulative.length, 5);
+    for (const scale of [1.1, 2.5]) {
+      const result = particleSizeDistribution(annotations, { weighting, scale, binCount: 2 });
+      assert.equal(result.unit, 'nm');
+      assert.deepEqual(result.histogram.map(({ ids, fraction }) => ({ ids, fraction })),
+        raw.histogram.map(({ ids, fraction }) => ({ ids, fraction })));
+      assert.equal(result.cumulative.length, 5);
+      for (const bin of result.histogram) assert.deepEqual(selectParticleIds(result, bin), bin.ids);
+    }
+  }
+});
+
+test('a displayed edge rounded onto a left-hand observation moves above it', () => {
+  const middle = 60_000_000 ** 2;
+  // The midpoint of sqrt(middle - 1) and sqrt(middle + 2) is strictly above sqrt(middle).
+  const annotations = [annotation(1, middle - 1), annotation(2, middle), annotation(3, middle + 2)];
+  for (const scale of [null, 0.3, 2.5]) {
+    const result = particleSizeDistribution(annotations, { scale, binCount: 2 });
+    const [left, right] = result.histogram;
+    assert.equal(result.unit, scale === null ? 'px' : 'nm');
+    assert.deepEqual([left.ids, right.ids], [[1, 2], [3]]);
+    assert.ok(left.max > result.particles[1].diameter && left.max <= result.particles[2].diameter);
+    assert.equal(right.min, left.max);
+    assert.deepEqual(selectParticleIds(result, left), [1, 2]);
+    assert.deepEqual(selectParticleIds(result, right), [3]);
+  }
+});
+
 test('only cached pixel areas are read and empty or excluded annotations do not enter the sample', () => {
   const shape = Object.freeze({ ...annotation(22, 9),
     get points() { assert.fail('polygon geometry read'); } });
@@ -104,14 +156,27 @@ test('one or more identical diameters form a single closed bin and one CDF step'
   }
 });
 
-test('very small and large calibrated diameters still form finite, nonoverlapping bins', () => {
+test('calibration falls back to px when rounding prevents separable diameters or bin edges', () => {
   const annotations = [annotation(8, 4), annotation(19, 3), annotation(7, 1), annotation(2, 2)];
-  const tiny = particleSizeDistribution(annotations, { scale: Number.MIN_VALUE, binCount: 10 });
+  for (const weighting of ['count', 'area']) {
+    const options = { weighting, binCount: 10 };
+    assert.deepEqual(particleSizeDistribution(annotations, { ...options, scale: Number.MIN_VALUE }),
+      particleSizeDistribution(annotations, options));
+    const endpoints = [annotation(7, 1), annotation(9, 9)];
+    assert.deepEqual(particleSizeDistribution(endpoints, { ...options, scale: Number.MIN_VALUE }),
+      particleSizeDistribution(endpoints, options));
+  }
+});
+
+test('representable subnormal and large calibrated diameters still partition the sample', () => {
   const min = Number.MIN_VALUE;
+  const tiny = particleSizeDistribution([annotation(1, 1), annotation(2, 4), annotation(3, 9)],
+    { scale: min, binCount: 2 });
   assert.equal(tiny.unit, 'nm');
-  assert.deepEqual(tiny.histogram, [{ min, max: 2 * min, includeMax: true,
-    count: 4, fraction: 1, ids: [7, 2, 8, 19] }]);
-  assert.deepEqual(tiny.cumulative, [{ diameter: min, fraction: 0.25 }, { diameter: min * 2, fraction: 1 }]);
+  assert.deepEqual(tiny.histogram.map(bin => bin.ids), [[1], [2, 3]]);
+  for (const bin of tiny.histogram) assert.deepEqual(selectParticleIds(tiny, bin), bin.ids);
+
+  const annotations = [annotation(8, 4), annotation(19, 3), annotation(7, 1), annotation(2, 2)];
   const large = particleSizeDistribution(annotations, { scale: 7e307, binCount: 10 });
   assert.equal(large.unit, 'nm');
   assert.ok(large.histogram.every(bin => Number.isFinite(bin.min) && bin.min < bin.max && Number.isFinite(bin.max)));
