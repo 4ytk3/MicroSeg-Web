@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { usePreference } from './preferences';
 import { copy } from './copy';
 import { Filmstrip } from './Filmstrip';
 import { IconButton } from './IconButton';
@@ -57,9 +58,9 @@ function App() {
   const resizeStart = useRef<{ pointer: number; x: number; width: number } | null>(null);
   const [rail, setRail] = useState<HTMLDivElement | null>(null);
   const [inspectorContent, setInspectorContent] = useState<HTMLDivElement | null>(null);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [lang, setLang] = useState<'ja' | 'en'>('ja');
-  const [wheelMode, setWheelMode] = useState<WheelMode>('auto');
+  const [theme, setTheme] = usePreference('theme');
+  const [lang, setLang] = usePreference('lang');
+  const [wheelMode, setWheelMode] = usePreference('wheelMode');
   const heldSpace = useRef<HeldSpace | null>(null);
   const language = useRef(lang);
   const [active, setActive] = useState<Field>('A');

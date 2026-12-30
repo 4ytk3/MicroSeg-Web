@@ -144,6 +144,20 @@ async def viewer(browser, origin, launch_url):
         await asyncio.wait_for(context.close(), 3)
 
 
+async def preferences_flow(browser, origin, launch_url):
+    async with viewer(browser, origin, launch_url) as page:
+        await page.locator('[popovertarget="workspace-settings"]').click()
+        await page.locator('#workspace-settings button').first.click()
+        await page.keyboard.press('Escape')
+        await page.locator('[aria-controls="workspace-help"]').click()
+        await page.locator('#workspace-help select').select_option('trackpad')
+        await page.keyboard.press('Escape')
+        await page.reload()
+        await expect(page.locator('html')).to_have_attribute('lang', 'en')
+        await expect(page.locator('.app')).to_have_attribute('data-theme', 'light')
+        await expect(page.locator('#workspace-help select')).to_have_value('trackpad')
+
+
 async def open_image(page, origin, payload, depth, samples, control="Open image"):
     field = page.get_by_role("region", name="Field A", exact=True)
     async with page.expect_response(
@@ -471,6 +485,7 @@ async def run(temp):
             try:
                 async with asyncio.timeout(45):
                     tiff = fixture("source.tiff", "image/tiff", "I;16", (1000, 5000), "TIFF")
+                    await preferences_flow(browser, origin, launch_url)
                     sidecar = await polygon_flow(browser, origin, launch_url, tiff)
                     await restore_flow(browser, origin, launch_url, tiff, sidecar)
                     await uncalibrated_flow(browser, origin, launch_url, tiff, sidecar)
