@@ -19,3 +19,22 @@ export function zoomAt(view: Transform, factor: number, x: number, y: number, sc
     y: y / scale + (view.y - y / scale) * ratio,
   };
 }
+
+// Source tiles overlap for interpolation. Their clips share integer backing-pixel
+// boundaries so even translucent pixels are composited exactly once.
+export function tileSpans(size: number, offset: number, scale: number, extent: number) {
+  const spans = [];
+  const tile = 512;
+  const gutter = Math.ceil(1 / scale);
+  const first = Math.max(0, Math.floor(-offset / scale / tile) * tile);
+  const limit = Math.min(size, (extent - offset) / scale);
+  for (let i = first; i < limit; i += tile) {
+    const start = Math.max(0, Math.round(offset + i * scale));
+    const end = Math.min(extent, Math.round(offset + Math.min(i + tile, size) * scale));
+    if (start >= end) continue;
+    const source = Math.max(0, i - gutter);
+    const length = Math.min(size, i + tile + gutter) - source;
+    spans.push({ source, length, start, end });
+  }
+  return spans;
+}

@@ -17,6 +17,7 @@ import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
+import { usePreviewTiles } from './previewTiles';
 import { ScaleBarCalibration } from './ScaleBarCalibration';
 import { canAcceptMask, preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
@@ -289,6 +290,9 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const filtered = filtering && frequency.status === 'ready';
   const frequencyError = frequency.status === 'error';
   const contrast = display.contrast === ORIGINAL_DISPLAY.contrast ? undefined : `contrast(${display.contrast}%)`;
+  const tiles = usePreviewTiles(image, imageNode, filtered ? frequency.layer : denoised ? noiseLayer : imageNode,
+    size, view, beforeAfter);
+  const hideSource = tiles.enabled || denoised || filtered;
 
   useEffect(() => {
     const source = imageNode.current;
@@ -876,15 +880,20 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         {image ? (
           <>
             {beforeAfter && <div className="preview-original" aria-hidden="true">
-              <img draggable={false} src={image.url} alt="" style={imageStyle} />
+              {tiles.enabled ? <canvas className="preview-tiles" ref={tiles.original} />
+                : <img draggable={false} src={image.url} alt="" style={imageStyle} />}
             </div>}
             <div className="preview-adjusted">
               <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name}
-                style={{ ...imageStyle, filter: denoised || filtered ? undefined : contrast, opacity: denoised || filtered ? 0 : undefined }} />
+                style={{ ...imageStyle, filter: hideSource ? undefined : contrast, opacity: hideSource ? 0 : undefined }} />
               {display.denoise && <canvas ref={noiseLayer} className="preview-denoise" aria-hidden="true"
+                hidden={tiles.enabled}
                 style={{ ...imageStyle, filter: contrast, visibility: denoised && !filtered ? undefined : 'hidden' }} />}
               {filtering && <canvas ref={frequency.layer} className="preview-frequency" aria-hidden="true"
+                hidden={tiles.enabled}
                 style={{ ...imageStyle, filter: contrast, visibility: filtered ? undefined : 'hidden' }} />}
+              {tiles.enabled && <canvas className="preview-tiles" ref={tiles.adjusted} aria-hidden="true"
+                style={{ filter: contrast }} />}
             </div>
             {beforeAfter && divider > 0 && divider < 100 && <div className="preview-divider" aria-hidden="true" />}
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
@@ -945,6 +954,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                 <div><dt>{t.dimensions}</dt><dd>{image.width} × {image.height} px</dd></div>
                 <div><dt>{t.depth}</dt><dd>{image.bitDepth} bit</dd></div>
                 <div><dt>{t.bytes}</dt><dd>{new Intl.NumberFormat(lang).format(image.file.size)} B</dd></div>
+                {(tiles.enabled || tiles.failed) && <div><dt>{t.previewMode}</dt>
+                  <dd>{tiles.enabled ? t.tiledPreview : t.previewFallback}</dd></div>}
               </dl>
             </div>
             <IconButton icon="adjustments" label={t.displayAdjustments} popoverTarget={`display-adjustments-${id}`}
