@@ -290,8 +290,14 @@ footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1p
 }
 
 .mask-controls { display: grid; gap: 4px; }
-.mask-controls .editor-tools:empty { display: none; }
 .mask-controls select { max-width: 100%; font: inherit; }
+.mask-opacity {
+  display: grid; grid-template-columns: auto minmax(44px, 1fr) 4ch; align-items: center;
+  gap: 6px; width: min(100%, 240px); min-height: 28px;
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.mask-opacity input { width: 100%; height: 24px; margin: 0; accent-color: var(--focus); }
+.mask-opacity span:last-child { text-align: end; }
 .suggestion-tools { min-width: 0; border: 0; margin: 0; }
 .candidate-controls { display: flex; flex-wrap: wrap; gap: 5px; }
 .mask-overlay, .mask-guides { position: absolute; left: 50%; top: 50%; pointer-events: none; }

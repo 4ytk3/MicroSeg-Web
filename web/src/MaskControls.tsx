@@ -12,12 +12,15 @@ type Props = {
   morph: (operation: MaskMorphology) => void;
   expanded: boolean;
   supportsMasks: boolean;
+  opacity: number;
+  onOpacityChange: (opacity: number) => void;
   focusImage: () => void;
 };
 
 const morphology = ['dilate', 'erode', 'fillHoles'] as const;
 
-export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph, expanded, supportsMasks, focusImage }: Props) {
+export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph, expanded, supportsMasks,
+  opacity, onOpacityChange, focusImage }: Props) {
   const { tool, feedback, candidates, accepted, cursor } = tools;
   const messages = {
     sending: t.suggestSending, unavailable: t.suggestUnavailable, busy: t.suggestBusy,
@@ -37,6 +40,12 @@ export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph,
 
   return <div className="mask-controls">
     <div className="editor-tools" role="group" aria-label={t.maskTools}>
+      {supportsMasks && <label className="mask-opacity">
+        <span>{t.maskOpacity}</span>
+        <input type="range" min={25} max={100} step={5} value={opacity} aria-valuetext={`${opacity}%`}
+          onChange={event => onOpacityChange(event.currentTarget.valueAsNumber)} />
+        <span aria-hidden="true">{opacity}%</span>
+      </label>}
       {tools.selected && !disabled && brushTools.map(toolButton)}
       {tools.selected && morphology.map(operation => <button type="button" key={operation} disabled={!morphologyEnabled}
         onClick={() => morph(operation)}>{t[operation]}</button>)}

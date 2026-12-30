@@ -1801,6 +1801,7 @@ def compare_keyboard_focus(page, source):
         targets.extend((name, strip.get_by_role("button", name=name, exact=True)) for name in ("first.png", "second.png"))
         if width > 940:
             targets.append(("Inspector width", page.get_by_role("separator", name="Inspector width")))
+        targets.append(("Mask opacity", page.get_by_role("slider", name="Mask opacity", exact=True)))
         targets.append(("Calibration", page.get_by_role("textbox", name="Calibration (nm/px)")))
         page.get_by_role("button", name="Mask suggestions", exact=True).focus()
         if width <= 940:
