@@ -3,7 +3,7 @@ import { parseCalibration, type EditorState } from './polygon.ts';
 import { hashOriginal } from './session.ts';
 
 type Weighting = ParticleSizeDistribution['weighting'];
-type Sample = Pick<EditorState, 'polygons' | 'calibration'> & { hidden: ReadonlySet<number> };
+export type Sample = Pick<EditorState, 'polygons' | 'calibration'> & { hidden: ReadonlySet<number> };
 export type SampleImage = Sample & { id: number; file: File };
 export type SampleRow = { id: number; duplicateOf: number } | (
   Pick<ParticleSizeDistribution, 'count' | 'unit' | 'percentiles'> & { id: number; differenceNm: number | null }
