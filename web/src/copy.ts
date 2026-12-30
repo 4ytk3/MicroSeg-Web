@@ -2,6 +2,7 @@ export const copy = {
   ja: {
     annotations: '注釈', mask: 'マスク', maskTools: 'マスク操作', suggestTools: 'マスク候補', model: 'モデル',
     positive: '前景点', negative: '背景点', box: '矩形', addPixel: '画素を追加', removePixel: '画素を削除',
+    dilate: '1 px 膨張', erode: '1 px 収縮', fillHoles: '穴を埋める',
     stopBrush: 'ブラシを終了', suggest: '候補を取得', cancelSuggestion: '候補操作をキャンセル',
     promptPoints: '指定点', candidates: '候補', candidate: '候補', accepted: '採用済み',
     showCandidate: '候補を表示', acceptMask: '候補を採用',
@@ -72,7 +73,7 @@ export const copy = {
     helpDrawing: 'クリックで頂点を追加します。キーボードでは矢印キーで移動し、Space で追加します。Shift で10画素ずつ移動、Backspace で最後の点を削除、Enter で確定、Esc で取り消します。',
     helpHistory: '元に戻すには Ctrl/Cmd+Z、やり直すには Ctrl/Cmd+Shift+Z または Ctrl/Cmd+Y。画像表示領域にフォーカスして Delete を押すと、表示中の選択注釈を削除します。輪郭を表示し、選んだポリゴンの頂点に Tab で移動すると、矢印キーで編集できます。',
     helpMasksTitle: 'マスク候補とブラシ',
-    helpMasks: '候補を探すにはクリックで点を置くか、ドラッグで矩形を描きます。キーボードでは矢印キーと Space で点や矩形の両端を指定します。ブラシもドラッグ、または矢印キーと Space で使えます。',
+    helpMasks: '候補を探すにはクリックで点を置くか、ドラッグで矩形を描きます。キーボードでは矢印キーと Space で点や矩形の両端を指定します。ブラシもドラッグ、または矢印キーと Space で使えます。選択したマスクは元画像の 1 画素分の膨張・収縮や穴埋めができ、操作ごとに取り消せます。',
     drawing: 'クリックまたは矢印キーと Space で点を追加 · Enter で確定 · Esc でキャンセル',
     vertexKeys: '矢印キーで頂点を移動',
     pixels: '画素', includedTotal: '集計対象の合計', area: '面積', areaUnavailable: '換算面積が数値の範囲外です。',
@@ -88,6 +89,7 @@ export const copy = {
   en: {
     annotations: 'Annotations', mask: 'Mask', maskTools: 'Mask tools', suggestTools: 'Mask suggestions', model: 'Model',
     positive: 'Positive point', negative: 'Negative point', box: 'Box', addPixel: 'Add pixels', removePixel: 'Remove pixels',
+    dilate: 'Dilate 1 px', erode: 'Erode 1 px', fillHoles: 'Fill holes',
     stopBrush: 'Exit brush', suggest: 'Get suggestions', cancelSuggestion: 'Cancel suggestions',
     promptPoints: 'prompt points', candidates: 'Candidates', candidate: 'Candidate', accepted: 'Accepted',
     showCandidate: 'Show candidate', acceptMask: 'Accept candidate',
@@ -158,7 +160,7 @@ export const copy = {
     helpDrawing: 'While drawing, click to add vertices, or move with the arrow keys and press Space to add one. Hold Shift to move 10 pixels. Backspace removes the last point, Enter commits, and Esc cancels.',
     helpHistory: 'Ctrl/Cmd+Z undoes an edit. Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes it. With the image area focused, Delete removes the visible selected annotation. With the outline visible, use Tab and the arrow keys to edit a selected polygon’s vertices.',
     helpMasksTitle: 'Mask suggestions and brushes',
-    helpMasks: 'For mask suggestions, click to place points or drag a box. With the keyboard, use arrow keys and Space to place points or both box corners. Brush with a drag or the arrow keys and Space.',
+    helpMasks: 'For mask suggestions, click to place points or drag a box. With the keyboard, use arrow keys and Space to place points or both box corners. Brush with a drag or the arrow keys and Space. For the selected mask, you can dilate or erode by one source pixel or fill holes. Each change can be undone.',
     drawing: 'Click or use arrow keys and Space to add points · Enter to commit · Esc to cancel',
     vertexKeys: 'Use arrow keys to move the vertex',
     pixels: 'pixels', includedTotal: 'Included total', area: 'Area', areaUnavailable: 'Converted area is outside the numeric range.',

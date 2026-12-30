@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { editMaskSegment, type EditableMask } from './editableMask';
+import { applyMaskMorphology, type MaskMorphology } from './maskMorphology';
 import type { BinaryMask } from './maskWire';
 import { editPolygons, type EditorState, type MaskAnnotation, type Point } from './polygon';
 import { PreviewError, type Preview } from './preview';
@@ -40,6 +41,7 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
   const [show, setShow] = useState(true);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [stroke, setStroke] = useState<Brush | null>(null);
+  const [gestureActive, setGestureActive] = useState(false);
   const request = useRef<AbortController | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const selected = editor.polygons.find((item): item is MaskAnnotation =>
@@ -51,6 +53,8 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
     [hasCandidates, image, polygons, nextId]);
   const boxInProgress = Boolean(anchor || rubberBand);
   const canSuggest = !boxInProgress && Boolean(points.length || box);
+  const canMorph = Boolean(selected && image && !editor.draft && !gestureActive
+    && !boxInProgress && feedback !== 'sending');
 
   function invalidate() {
     request.current?.abort();
@@ -64,6 +68,7 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
   function abortGesture() {
     if (gesture.current?.brush) strokeActivity(false);
     gesture.current = null;
+    setGestureActive(false);
     setRubberBand(null);
     setStroke(null);
   }
@@ -171,19 +176,25 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
     return previous !== brush.mask;
   }
 
-  function commitBrush(brush: Brush) {
-    if (brush.mask.pixelCount === brush.target.pixels || !current()) return;
+  function commitMask(target: MaskAnnotation, mask: EditableMask) {
+    if (mask === target.mask || !current()) return;
     change(old => {
-      if (old.selected !== brush.target.id || !old.polygons.includes(brush.target)) return old;
-      return editPolygons(old, old.polygons.map(item => item === brush.target
-        ? { ...brush.target, mask: brush.mask, pixels: brush.mask.pixelCount } : item));
+      if (old.draft || old.selected !== target.id || !old.polygons.includes(target)) return old;
+      return editPolygons(old, old.polygons.map(item => item === target
+        ? { ...target, mask, pixels: mask.pixelCount } : item));
     });
+  }
+
+  function morph(operation: MaskMorphology) {
+    if (!selected || !canMorph || !current() || gesture.current || request.current) return;
+    commitMask(selected, applyMaskMorphology(selected.mask, operation));
   }
 
   function start(pointer: number, position: Point, point: Point) {
     if (!tool || !current() || gesture.current) return false;
     const brush = newBrush(tool);
     gesture.current = { pointer, start: point, last: position, tool, brush };
+    setGestureActive(true);
     setCursor(point);
     if (brush) {
       strokeActivity(true);
@@ -216,7 +227,7 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
     if (drawing?.pointer !== pointer) return false;
     move(pointer, position, point);
     abortGesture();
-    if (drawing.brush) commitBrush(drawing.brush);
+    if (drawing.brush) commitMask(drawing.brush.target, drawing.brush.mask);
     else if (drawing.tool === 'box') addBox(drawing.start, point);
     else if (drawing.tool === 'positive' || drawing.tool === 'negative') {
       addPoint(drawing.start, drawing.tool === 'positive' ? 1 : 0);
@@ -237,7 +248,7 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
       const brush = newBrush(tool);
       if (!brush) return;
       paint(brush, point, point);
-      commitBrush(brush);
+      commitMask(brush.target, brush.mask);
     }
   }
 
@@ -250,5 +261,6 @@ export function useMaskTools({ image, token, scope, current, editor, hidden, cha
     tool, chooseTool, cancel, model, chooseModel, points, box: rubberBand ?? (anchor && cursor ? boxFrom(anchor, cursor) : box),
     cursor, setCursor, applyCursor, candidates, candidate, pickCandidate, accepted, show, setShow, feedback,
     suggest, accept, canSuggest, boxInProgress, acceptanceFits, selected, stroke, gesture, start, move, end, abortGesture,
+    canMorph, morph,
   };
 }

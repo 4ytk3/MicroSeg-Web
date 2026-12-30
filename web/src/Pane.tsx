@@ -4,6 +4,7 @@ import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
 import { MaskOverlay } from './MaskOverlay';
 import type { Copy } from './copy';
+import type { MaskMorphology } from './maskMorphology';
 import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
 import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
@@ -125,6 +126,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const selected = polygons.find(polygon => polygon.id === editor.selected);
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
     editor, hidden, change: changeEditor, strokeActivity: geometryActivity });
+  const morphologyEnabled = canUseMaskTools && !geometryEditing && tools.canMorph;
+
+  function morph(operation: MaskMorphology) {
+    if (morphologyEnabled && !drag.current && !hasOpenPopover()) tools.morph(operation);
+  }
   const renderedScale = scale * view.zoom;
   const imageStyle = image && {
     width: image.width * renderedScale, height: image.height * renderedScale,
@@ -718,6 +724,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       {image && inspector && createPortal(
         <div className="pane-inspection" data-field={id}>
           <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
+            morphologyEnabled={morphologyEnabled} morph={morph}
             expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
