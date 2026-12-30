@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 const paths = {
   settings: 'M2 4h5m3 0h4M7 2v4m-5 2h8m3 0h1m-4-2v4m-8 2h2m3 0h7m-10-2v4',
   info: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 7v4m0-6v.1',
+  adjustments: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 2v12m2-11.65v11.3m2-10.12v8.94',
   more: 'M4 8h.1m3.9 0h.1m3.9 0h.1',
   hidden: 'M2 2l12 12M5 4.8C6 4.3 7 4 8 4c4 0 6.5 4 6.5 4a14 14 0 0 1-2 2.2M10 11.6c-.7.3-1.3.4-2 .4-4 0-6.5-4-6.5-4a14 14 0 0 1 2-2.2',
   inspector: 'M2 3h12v10H2zM10 3v10',
