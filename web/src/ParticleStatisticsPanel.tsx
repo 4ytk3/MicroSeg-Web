@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Copy } from './copy';
 import { measureParticleAggregation, measureParticleDistances, type ParticleDistance } from './particleDistances';
+import { formatOccupancyPercent, measureParticleOccupancy } from './particleOccupancy';
 import { measureParticleOrientation } from './particleOrientation';
 import { calibratedLength, measureParticleShape } from './particleShape';
 import type { ParticleSizeDistribution } from './particleStatistics';
@@ -179,6 +180,31 @@ const ParticleOrientation = memo(function ParticleOrientation({ sample, selected
   </section>;
 });
 
+const ParticleOccupancy = memo(function ParticleOccupancy({ sample, width, height, canHighlight, t, lang }: SampleProps) {
+  const [result, setResult] = useState<ReturnType<typeof measureParticleOccupancy>>();
+  useLayoutEffect(() => setResult(undefined), [sample, width, height]);
+
+  function summary() {
+    if (result === undefined) return null;
+    if (result === 'limit') return t.aggregationLimit;
+    if (result === null) return t.aggregationInvalid;
+    const { occupied, total } = result;
+    return <>
+      <div>{occupied.toLocaleString(lang)} / {total.toLocaleString(lang)} {t.pixels} · {formatOccupancyPercent(occupied, total, lang)}</div>
+      <p className="statistics-empty">{t.occupancyNote}</p>
+    </>;
+  }
+
+  return <section className="particle-distances" aria-label={t.occupancy}>
+    <div className="statistics-toolbar">
+      <h3>{t.occupancy}</h3>
+      <button type="button" disabled={!canHighlight}
+        onClick={() => setResult(measureParticleOccupancy(sample, width, height))}>{t.calculateOccupancy}</button>
+    </div>
+    <div role="status" aria-atomic="true">{summary()}</div>
+  </section>;
+});
+
 export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const sample = useMemo(() => annotations.filter(item => !hidden.has(item.id) && !item.excluded && item.pixels > 0),
@@ -226,6 +252,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
       <ParticleAggregation {...measurements} />
       <ParticleOrientation selected={selected} {...measurements} />
     </>}
+    <ParticleOccupancy {...measurements} />
     {min === undefined || max === undefined ? <p className="statistics-empty">{t.noStatistics}</p> : <>
       <div className="statistics-toolbar">
         <div className="segments statistics-weighting" role="group" aria-label={t.weighting}>
