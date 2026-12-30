@@ -3,7 +3,7 @@ import test from 'node:test';
 import { editMaskSegment } from '../src/editableMask.ts';
 import {
   formatOccupancyPercent, measureParticleFractal as fractal, measureParticleOccupancy as measure,
-  measureParticlePeriodicity as periodicity,
+  measureParticlePeriodicity as periodicity, measureParticleRoi as roi,
 } from '../src/particleOccupancy.ts';
 
 function mask(id, width, height, cells) {
@@ -224,4 +224,64 @@ test('periodicity rejects invalid samples and bounds long axes before rasterizat
     assert.equal(periodicity([unread[0]], w, h), 'limit');
   }
   assertPeak(periodicity([first], 4096, 1).x, 2048, 2 / 4095);
+});
+
+test('ROI clips the union to a ring but counts every intersecting ID, even under another particle', () => {
+  const ring = { ...mask(1, 6, 5, [[0, 0], [1, 0], [2, 0], [0, 1], [2, 1], [0, 2], [1, 2], [2, 2]]),
+    excluded: true };
+  const items = [ring, rectangle(2, 2, 0, 1, 5), rectangle(3, 1, 2, 5, 1),
+    mask(4, 6, 5, [[2, 0], [2, 2], [5, 4]]), mask(5, 6, 5, [[1, 1]]),
+    rectangle(6, 3, 0, 1, 2), { ...rectangle(7, 0, 0, 6, 5), excluded: true }, mask(8, 6, 5, [])];
+  for (const order of [items, items.toReversed()]) {
+    assert.deepEqual(roi(order, 1, 6, 5), { roiId: 1, count: 3, occupied: 4, total: 8 });
+    // Use the vertical polygon as ROI. The excluded ring is no longer a particle.
+    assert.deepEqual(roi(order, 2, 6, 5), { roiId: 2, count: 2, occupied: 2, total: 5 });
+  }
+  assert.equal(ring.excluded, true);
+});
+
+test('ROI uses pixel centers on polygon boundaries, ignores edge contact and never counts itself', () => {
+  const triangle = { id: 1, excluded: false, pixels: 6, points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 0, y: 3 }] };
+  const outside = rectangle(2, 3, 0, 1, 3);
+  assert.deepEqual(roi([triangle, outside], 1, 4, 3), { roiId: 1, count: 0, occupied: 0, total: 6 });
+  const diagonal = mask(3, 4, 3, [[2, 0], [1, 1], [0, 2]]);
+  assert.deepEqual(roi([triangle, diagonal], 1, 4, 3), { roiId: 1, count: 1, occupied: 3, total: 6 });
+  assert.deepEqual(roi([triangle, diagonal], 3, 4, 3), { roiId: 3, count: 1, occupied: 3, total: 3 });
+});
+
+test('ROI reads committed tile edits even when their area is unchanged', () => {
+  const a = mask(1, 36, 2, [[31, 1]]);
+  const b = rectangle(2, 32, 0, 1, 2);
+  const erased = editMaskSegment(a.mask, { x: 31, y: 1 }, { x: 31, y: 1 }, 0);
+  const moved = editMaskSegment(erased, { x: 32, y: 1 }, { x: 32, y: 1 }, 1);
+  assert.deepEqual(roi([{ ...a, mask: moved }, b], 1, 36, 2), { roiId: 1, count: 1, occupied: 1, total: 1 });
+  assert.deepEqual(roi([a, b], 1, 36, 2), { roiId: 1, count: 0, occupied: 0, total: 1 });
+});
+
+test('ROI rejects empty or absent selections, invalid dimensions and stale geometry even after full coverage', () => {
+  const full = rectangle(1, 0, 0, 6, 5);
+  const items = [full, { ...full, id: 2 }, mask(3, 6, 5, [])];
+  for (const id of [null, 3, 4]) assert.equal(roi(items, id, 6, 5), null);
+  assert.equal(roi(items, 1, 4001, 4000), null);
+  for (const bad of [full, { ...full, id: 4, pixels: 1 }, { ...full, id: 4, points: [] },
+    { ...mask(4, 6, 5, [[0, 0]]), pixels: 2 }, mask(4, 5, 6, [[0, 1]])]) {
+    assert.equal(roi([...items, bad], 1, 6, 5), null);
+    assert.equal(roi([...items, bad], bad.id, 6, 5), null);
+  }
+});
+
+test('ROI bounds the whole sample including excluded ROI and repeated long polygon spans before raster work', () => {
+  const unread = { id: 1, excluded: true, pixels: 1, get mask() { assert.fail('read mask before limit'); } };
+  const masks = Array.from({ length: 128 }, (_, i) => ({ id: i + 2, excluded: false, pixels: 1, mask: null }));
+  assert.equal(roi([unread, ...masks], 1, 2, 2), 'limit');
+  assert.equal(roi([unread, ...masks.slice(0, 9)], 1, 4000, 4000), 'limit');
+  assert.equal(roi([unread, { id: 2, excluded: false, pixels: 1, points: Array(257) }], 1, 2, 2), 'limit');
+  const full = rectangle(2, 0, 0, 4000, 4000);
+  assert.equal(roi([unread, ...masks.slice(1, 9), full], 1, 4000, 4000), 'limit');
+  const small = rectangle(2, 0, 0, 1, 1);
+  assert.deepEqual(roi([unread, small], 2, 1, 1), { roiId: 2, count: 0, occupied: 0, total: 1 });
+  for (const [w, h] of [[1, 16_000_000], [16_000_000, 1], [4000, 4000]]) {
+    const spans = Array.from({ length: 127 }, (_, i) => rectangle(i + 2, 0, 0, w, h));
+    assert.equal(roi([unread, ...spans], 1, w, h), 'limit');
+  }
 });

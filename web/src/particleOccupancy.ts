@@ -1,6 +1,15 @@
 import { boundedParticleSample, scanParticle } from './particleShape.ts';
 import type { Annotation } from './polygon.ts';
 
+function coverageGrid(total: number) {
+  try {
+    return new Uint8Array(total);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
 function rasterizeUnion(annotations: readonly Annotation[], width: number, height: number, maxSide = Infinity) {
   const sample = boundedParticleSample(annotations, width, height);
   if (sample === null || sample === 'limit') return sample;
@@ -8,13 +17,8 @@ function rasterizeUnion(annotations: readonly Annotation[], width: number, heigh
   const total = width * height;
   if (!sample.size) return { occupied: 0, grid: new Uint8Array(0) };
 
-  let grid: Uint8Array;
-  try {
-    grid = new Uint8Array(total);
-  } catch (error) {
-    if (error instanceof RangeError) return 'limit';
-    throw error;
-  }
+  const grid = coverageGrid(total);
+  if (!grid) return 'limit';
 
   for (const item of sample.values()) {
     let count = 0;
@@ -160,4 +164,40 @@ export function measureParticlePeriodicity(annotations: readonly Annotation[], w
     }
   }
   return { occupied, x: projectionPeak(columns, occupied), y: projectionPeak(rows, occupied) };
+}
+
+/** Measure other particles inside the selected visible, committed annotation. */
+export function measureParticleRoi(annotations: readonly Annotation[], selected: number | null, width: number, height: number) {
+  if (selected === null) return null;
+  const sample = boundedParticleSample(annotations, width, height, selected);
+  if (sample === null || sample === 'limit') return sample;
+  const roi = sample.get(selected);
+  if (!roi) return null;
+  sample.delete(selected);
+  const grid = coverageGrid(width * height);
+  if (!grid) return 'limit';
+
+  // 0 outside, 1 inside, 2 already occupied. Both inside states count for each new ID.
+  let count = 0, occupied = 0;
+  for (const item of [roi, ...sample.values()]) {
+    let pixels = 0, intersects = false;
+    const valid = scanParticle(item, width, height, (line, start, end, transposed) => {
+      pixels += end - start;
+      // Never expand a stale span beyond the preflight budget.
+      if (pixels > item.pixels) return;
+      const stride = transposed ? width : 1;
+      let i = transposed ? start * width + line : line * width + start;
+      for (let p = start; p < end; p++, i += stride) {
+        if (item === roi) grid[i] = 1;
+        else if (grid[i]) {
+          intersects = true;
+          if (grid[i] === 1) occupied++;
+          grid[i] = 2;
+        }
+      }
+    });
+    if (!valid || pixels !== item.pixels) return null;
+    if (intersects) count++;
+  }
+  return { roiId: selected, count, occupied, total: roi.pixels };
 }
