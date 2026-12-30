@@ -1,3 +1,4 @@
+import { recordPredictedIou } from './maskConfidence.ts';
 import { decodeMask } from './maskWire.ts';
 import { maskSizeSupported } from './polygonExport.ts';
 import { postOriginal, PreviewError, type Preview } from './preview.ts';
@@ -39,5 +40,18 @@ export async function requestSuggestions(image: Source, token: string | null, pr
     !Array.isArray(result.masks) || result.masks.length < 1 || result.masks.length > 3) {
     throw new TypeError('Invalid suggestion response');
   }
-  return result.masks.map((wire: unknown) => decodeMask(wire, width, height));
+  const masks: unknown[] = result.masks;
+  let scores: number[] | undefined;
+  if (Object.hasOwn(result, 'predictedIous')) {
+    const values: unknown = result.predictedIous;
+    if (!Array.isArray(values) || values.length !== masks.length || !values.every(Number.isFinite)) {
+      throw new TypeError('Invalid predicted IoU scores');
+    }
+    scores = values;
+  }
+  return masks.map((wire, index) => {
+    const mask = decodeMask(wire, width, height);
+    if (scores) recordPredictedIou(mask, scores[index]);
+    return mask;
+  });
 }

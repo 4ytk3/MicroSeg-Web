@@ -1,4 +1,5 @@
 import type { Copy } from './copy';
+import { predictedIou } from './maskConfidence';
 import type { MaskMorphology } from './maskMorphology';
 import { MAX_POINTS, models, type Model } from './suggest';
 import type { MaskTool, useMaskTools } from './useMaskTools';
@@ -73,10 +74,14 @@ export function MaskControls({ id, t, tools, disabled, splitActive, morphologyEn
         </div>
         {feedback && !busy && <p className="drawing-help error" role="alert">{messages[feedback]}</p>}
         {candidates.length > 0 && <div className="candidate-controls" role="group" aria-label={t.candidates}>
-          {candidates.map((mask, index) => <button key={index} aria-pressed={tools.candidate === index}
-            onClick={() => tools.pickCandidate(index)}>
-            {t.candidate} {index + 1} · {mask.pixelCount} {t.pixels}{accepted.includes(index) ? ` · ${t.accepted}` : ''}
-          </button>)}
+          {candidates.map((mask, index) => {
+            const score = predictedIou(mask);
+            return <button key={index} aria-pressed={tools.candidate === index} onClick={() => tools.pickCandidate(index)}>
+              {t.candidate} {index + 1} · {mask.pixelCount} {t.pixels}
+              {score !== undefined && ` · ${t.predictedIou} ${score}`}
+              {accepted.includes(index) && ` · ${t.accepted}`}
+            </button>;
+          })}
           <button aria-pressed={tools.show} onClick={() => tools.setShow(!tools.show)}>{t.showCandidate}</button>
           <button disabled={!tools.acceptanceFits || accepted.includes(tools.candidate)} onClick={tools.accept}>{t.acceptMask}</button>
         </div>}

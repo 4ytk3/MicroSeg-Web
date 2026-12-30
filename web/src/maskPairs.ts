@@ -1,4 +1,5 @@
 import { materializeMask, type EditableMask } from './editableMask.ts';
+import { predictedIou } from './maskConfidence.ts';
 import { editPolygons, type EditorState, type MaskAnnotation } from './polygon.ts';
 import { maskSizeSupported } from './polygonExport.ts';
 
@@ -89,6 +90,9 @@ export function applyMaskPair(editor: EditorState, hidden: ReadonlySet<number>, 
       if (error instanceof RangeError) return null;
       throw error;
     }
+  } else if (predictedIou(selected.mask) !== undefined) {
+    // A contained merge invalidates the score even when the pixels are identical.
+    replacement = { ...selected, mask: { ...selected.mask } };
   }
   const polygons = merge ? editor.polygons.filter(item => item !== other) : editor.polygons;
   const next = editPolygons(editor, polygons.map(item => item === selected ? replacement : item));

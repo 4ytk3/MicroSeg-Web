@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requestSuggestions, validPrompt } from '../src/suggest.ts';
+import { prepareDraft, restoreDraft } from '../src/drafts.ts';
 import { editMaskSegment, materializeMask } from '../src/editableMask.ts';
+import { maskScoresBelow, predictedIou } from '../src/maskConfidence.ts';
 import { encodeSession, loadSession } from '../src/session.ts';
-import { newEditor } from '../src/polygon.ts';
+import { applyMaskMorphology } from '../src/maskMorphology.ts';
+import { applyMaskPair, previewMaskPair } from '../src/maskPairs.ts';
+import { applyMaskSplit, splitMask } from '../src/maskSplit.ts';
+import { editPolygons, newEditor, stepHistory } from '../src/polygon.ts';
 
 const image = { file: new File(['synthetic'], 'source.tif'), width: 3, height: 2 };
 const prompt = { model: 'sam2.1', requestId: '1baeaee8-fd2d-43a1-9f36-f17308583d35',
@@ -30,6 +35,75 @@ test('suggest uses preview transport and decodes independent masks', async () =>
   assert.deepEqual([...masks[0].pixels], [1, 0, 1, 0, 1, 1]);
   assert.equal(masks[0].pixelCount, 4);
   assert.notEqual(masks[0].pixels, masks[1].pixels);
+});
+
+test('suggest preserves finite raw scores in mask order and rejects malformed score arrays', async () => {
+  for (const predictedIous of [null, {}, 0, [], [1], [0, 1, 2], [0, '1'], [0, null], [0, true]]) {
+    await assert.rejects(requestSuggestions(image, 'synthetic', prompt, undefined,
+      async () => Response.json({ ...response, predictedIous })), TypeError);
+  }
+  const overflow = JSON.stringify(response).replace(/}$/, ',"predictedIous":[0,1e309]}');
+  await assert.rejects(requestSuggestions(image, 'synthetic', prompt, undefined,
+    async () => new Response(overflow, { headers: { 'content-type': 'application/json' } })), TypeError);
+
+  const raw = [0, -0.25, 1.5];
+  const result = { ...response, masks: [wire, { ...wire, data: 'gA==' }, wire], predictedIous: raw };
+  const masks = await requestSuggestions(image, 'synthetic', prompt, undefined, async () => Response.json(result));
+  assert.deepEqual(masks.map(predictedIou), raw);
+  assert.deepEqual(masks.map(mask => mask.pixelCount), [4, 1, 4]);
+  const legacy = await requestSuggestions(image, 'synthetic', prompt, undefined, async () => Response.json(response));
+  assert.deepEqual(legacy.map(predictedIou), [undefined, undefined]);
+});
+
+test('review uses a strict raw threshold on scored masks, including excluded masks', async () => {
+  const result = { ...response, masks: [wire, wire, wire], predictedIous: [0, -0.25, 1.5] };
+  const masks = await requestSuggestions(image, 'synthetic', prompt, undefined, async () => Response.json(result));
+  const polygons = masks.map((mask, index) => ({ id: index + 1, excluded: index === 0, mask, pixels: mask.pixelCount }));
+  const [legacy] = await requestSuggestions(image, 'synthetic', prompt, undefined, async () => Response.json(response));
+  polygons.push({ id: 4, excluded: false, mask: legacy, pixels: legacy.pixelCount },
+    { id: 5, excluded: false, points: [], pixels: 0 });
+  assert.deepEqual(maskScoresBelow(polygons, 0), [{ id: 2, score: -0.25 }]);
+  assert.deepEqual(maskScoresBelow(polygons, 1.5), [{ id: 1, score: 0 }, { id: 2, score: -0.25 }]);
+  assert.deepEqual(maskScoresBelow(polygons, 1.5001).map(item => item.id), [1, 2, 3]);
+  assert.deepEqual(maskScoresBelow(polygons, Infinity), []);
+});
+
+test('scores follow exact mask versions through editing and undo and stay out of saved sessions and drafts', async () => {
+  const result = { ...response, masks: [{ ...wire, data: '4A==' }, { ...wire, data: 'gA==' }], predictedIous: [0, 1.5] };
+  const [mask, other] = await requestSuggestions(image, 'synthetic', prompt, undefined, async () => Response.json(result));
+  const first = { id: 1, excluded: false, mask, pixels: 3 };
+  const second = { id: 2, excluded: false, mask: other, pixels: 1 };
+  const editor = { ...newEditor(), overlay: true, calibration: '2', nextId: 3, selected: 1, polygons: [first, second] };
+  const hidden = new Set();
+  const scores = state => state.polygons.map(item => predictedIou(item.mask));
+  const start = { x: 0, y: 0 }, end = { x: 2, y: 0 };
+  assert.equal(editMaskSegment(mask, start, end, 1), mask);
+  assert.equal(applyMaskMorphology(mask, 'fillHoles'), mask);
+  for (const edited of [editMaskSegment(mask, end, end, 0), applyMaskMorphology(mask, 'dilate')]) {
+    const next = editPolygons(editor, [{ ...first, mask: edited, pixels: edited.pixelCount }, second]);
+    assert.deepEqual(scores(next), [undefined, 1.5]);
+    assert.deepEqual(scores(stepHistory(next, false)), [0, 1.5]);
+  }
+  const pair = previewMaskPair(editor, hidden, image, 2);
+  const merged = applyMaskPair(editor, hidden, pair, 'merge');
+  assert.deepEqual(materializeMask(merged.polygons[0].mask), materializeMask(mask));
+  assert.deepEqual(scores(merged), [undefined]);
+  assert.deepEqual(scores(stepHistory(merged, false)), [0, 1.5]);
+  const subtracted = applyMaskPair(editor, hidden, pair, 'subtract');
+  assert.deepEqual(scores(subtracted), [undefined, 1.5]);
+  assert.deepEqual(scores(stepHistory(subtracted, false)), [0, 1.5]);
+  const split = applyMaskSplit(editor, hidden, image, first, splitMask(mask, start, end));
+  assert.deepEqual(scores(split), [undefined, 1.5, undefined]);
+  assert.deepEqual(scores(stepHistory(split, false)), [0, 1.5]);
+  assert.deepEqual(scores(stepHistory(stepHistory(split, false), true)), [undefined, 1.5, undefined]);
+
+  const saved = await encodeSession(image, editor);
+  assert.deepEqual(JSON.parse(saved).polygons.map(Object.keys), [['id', 'excluded', 'mask'], ['id', 'excluded', 'mask']]);
+  const restored = await loadSession(new Blob([saved]), image);
+  assert.deepEqual(scores(restored), [undefined, undefined]);
+  const draft = await prepareDraft(image, editor, 'synthetic');
+  assert.equal(draft.json, saved);
+  assert.deepEqual(scores(await restoreDraft(draft, image)), [undefined, undefined]);
 });
 
 test('suggest rejects invalid prompts and mismatched results and propagates status', async () => {
