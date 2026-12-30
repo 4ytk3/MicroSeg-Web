@@ -51,7 +51,23 @@ class SyntheticAdapter:
             raise RuntimeError("unexpected grayscale")
         return MASKS
 
-launcher.configured_adapters = lambda argv=None: {"sam": SyntheticAdapter(), "sam2.1": SyntheticAdapter()}
+class ScoredSyntheticAdapter(SyntheticAdapter):
+    def predict(self, request):
+        raise AssertionError("legacy predict called for a scored adapter")
+
+    def predict_with_scores(self, request):
+        scores_by_value = {
+            73: (0.5,),
+            74: (0.5, float("nan")),
+            75: (0.5, True),
+            76: (0.75, 0.25),
+        }
+        value = request.image.pixels[0]
+        if value in scores_by_value:
+            return MASKS, scores_by_value[value]
+        return super().predict(request), (1.25, -0.5)
+
+launcher.configured_adapters = lambda argv=None: {"sam": SyntheticAdapter(), "sam2.1": ScoredSyntheticAdapter()}
 launcher.main()
 """
         cls.server = Server(
@@ -81,7 +97,11 @@ launcher.main()
             response = self.send(prompt(model=model), data.getvalue())
             result = self.assert_status(200, response)
             self.assertEqual(response[1]["cache-control"], "no-store")
-            self.assertEqual(set(result), {"model", "requestId", "masks"})
+            expected_keys = {"model", "requestId", "masks"}
+            if model == "sam2.1":
+                expected_keys.add("predictedIous")
+                self.assertEqual(result["predictedIous"], [1.25, -0.5])
+            self.assertEqual(set(result), expected_keys)
             self.assertEqual((result["model"], result["requestId"]), (model, REQUEST_ID))
             self.assertEqual(tuple(decode_mask(wire, 3, 2) for wire in result["masks"]), MASKS)
         self.assert_status(200, self.send(prompt(points=[])))
@@ -125,6 +145,20 @@ launcher.main()
             result = self.assert_status(503, self.send(prompt(), data.getvalue()))
             self.assertEqual(result, {"detail": "Model unavailable"})
         self.assert_status(200, self.send(prompt()))
+
+    def test_invalid_scores_return_generic_error_and_valid_scores_are_request_local(self):
+        for value in (73, 74, 75):
+            with self.subTest(value=value):
+                data = BytesIO()
+                Image.new("L", (3, 2), value).save(data, "PNG")
+                result = self.assert_status(503, self.send(prompt(model="sam2.1"), data.getvalue()))
+                self.assertEqual(result, {"detail": "Model unavailable"})
+        data = BytesIO()
+        Image.new("L", (3, 2), 76).save(data, "PNG")
+        result = self.assert_status(200, self.send(prompt(model="sam2.1"), data.getvalue()))
+        self.assertEqual(result["predictedIous"], [0.75, 0.25])
+        result = self.assert_status(200, self.send(prompt(model="sam2.1")))
+        self.assertEqual(result["predictedIous"], [1.25, -0.5])
 
     def test_single_flight_across_models(self):
         data = BytesIO()

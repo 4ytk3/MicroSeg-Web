@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from PIL import Image
 
-from core.inference import Box, GrayImage, LocalAdapter, Point, PointLabel, Request, Revision
+from core.inference import Box, GrayImage, LocalAdapter, Point, PointLabel, Request, Revision, predict_candidates
 from core.mask_wire import MAX_MASK_SIDE, encode_mask
 
 
@@ -79,10 +79,13 @@ def predict(preview: Image.Image, prompt: Prompt, adapter: LocalAdapter | None) 
     if adapter is None:
         raise HTTPException(503, "Model unavailable")
     try:
-        masks = adapter.predict(request)
+        masks, scores = predict_candidates(adapter, request)
         if not isinstance(masks, Sequence) or not 1 <= len(masks) <= 3:
             raise ValueError("Expected one to three masks")
         wires = [encode_mask(tuple(map(tuple, mask)), width, height) for mask in masks]
     except Exception:
         raise HTTPException(503, "Model unavailable") from None
-    return {"model": prompt.model, "requestId": prompt.request_id, "masks": wires}
+    result = {"model": prompt.model, "requestId": prompt.request_id, "masks": wires}
+    if scores is not None:
+        result["predictedIous"] = list(scores)
+    return result

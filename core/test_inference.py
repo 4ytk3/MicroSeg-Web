@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 
+from core import inference
 from core.inference import (
     MAX_IMAGE_PIXELS,
     Box,
@@ -33,6 +34,18 @@ class SyntheticAdapter:
         if self.during_prediction is not None:
             self.during_prediction()
         return self.masks
+
+
+class ScoredSyntheticAdapter(SyntheticAdapter):
+    def __init__(self, model, masks, scores):
+        super().__init__(model, masks)
+        self.scores = scores
+
+    def predict(self, request):
+        raise AssertionError("the scored path must make only one prediction")
+
+    def predict_with_scores(self, request):
+        return super().predict(request), self.scores
 
 
 class InferenceTests(unittest.TestCase):
@@ -86,6 +99,41 @@ class InferenceTests(unittest.TestCase):
                 )
                 self.assertEqual(result.masks, ())
                 self.assertEqual(adapter.requests, [request])
+
+    def test_scored_prediction_keeps_raw_scores_from_the_same_call(self):
+        masks = (
+            [[int(x == 0) for x in range(12)] for _ in range(8)],
+            [[int(x == 1) for x in range(12)] for _ in range(8)],
+        )
+        adapter = ScoredSyntheticAdapter(self.model, masks, [1.25, -0.5])
+        first = inference.predict_candidates(adapter, self.request)
+        self.assertEqual(first, (masks, (1.25, -0.5)))
+        self.assertEqual(adapter.requests, [self.request])
+
+        next_request = replace(self.request, revision=replace(self.revision, request_revision=2))
+        adapter.masks = masks[::-1]
+        adapter.scores[:] = [0.75, 0]
+        self.assertEqual(inference.predict_candidates(adapter, next_request), (masks[::-1], (0.75, 0)))
+        self.assertEqual(adapter.requests, [self.request, next_request])
+        self.assertEqual(first, (masks, (1.25, -0.5)))
+
+    def test_legacy_prediction_has_no_scores(self):
+        masks = [[[0] * 12 for _ in range(8)]]
+        adapter = SyntheticAdapter(self.model, masks)
+        self.assertEqual(inference.predict_candidates(adapter, self.request), (masks, None))
+        self.assertEqual(adapter.requests, [self.request])
+
+    def test_rejects_malformed_predicted_ious(self):
+        mask = [[0] * 12 for _ in range(8)]
+        for scores in (
+            None, 0.5, "0", b"0", [], [0.5, 0.25], ["0.5"], [True], [None],
+            [float("nan")], [float("inf")], [float("-inf")], [10**400],
+        ):
+            with self.subTest(scores=scores):
+                adapter = ScoredSyntheticAdapter(self.model, [mask], scores)
+                with self.assertRaises(ValueError):
+                    inference.predict_candidates(adapter, self.request)
+                self.assertEqual(adapter.requests, [self.request])
 
     def test_rejects_invalid_gray_images(self):
         for args in (

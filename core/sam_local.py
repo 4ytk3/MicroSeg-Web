@@ -241,6 +241,9 @@ class SamLocalAdapter(LocalAdapter):
         return self._model
 
     def predict(self, request: Request) -> tuple[BinaryMask, ...]:
+        return self.predict_with_scores(request)[0]
+
+    def predict_with_scores(self, request: Request) -> tuple[tuple[BinaryMask, ...], tuple[float, ...]]:
         if self._sam is None:
             raise ModelUnavailableError("Local SAM is unavailable after a CUDA failure")
         torch = self._torch
@@ -255,7 +258,7 @@ class SamLocalAdapter(LocalAdapter):
         # Raise outside the handler so the failed forward's tensors aren't retained.
         raise ModelUnavailableError(message)
 
-    def _predict(self, request: Request) -> tuple[BinaryMask, ...]:
+    def _predict(self, request: Request) -> tuple[tuple[BinaryMask, ...], tuple[float, ...]]:
         torch = self._torch
         width, height = request.image.width, request.image.height
         size = self._sam.config.vision_config.image_size
@@ -292,7 +295,8 @@ class SamLocalAdapter(LocalAdapter):
         restored = interpolate(upsampled, (height, width), mode="bilinear", align_corners=False)
         if not torch.isfinite(restored).all().item():
             raise ValueError("SAM mask interpolation returned nonfinite logits")
-        order = scores[0, 0].argsort(descending=True, stable=True)
+        candidate_scores = scores[0, 0]
+        order = candidate_scores.argsort(descending=True, stable=True)
         # The legacy sigmoid > 0.5 threshold corresponds to positive logits.
         masks = restored[0].index_select(0, order).gt(0).to(torch.uint8).tolist()
-        return tuple(tuple(map(tuple, mask)) for mask in masks)
+        return tuple(tuple(map(tuple, mask)) for mask in masks), tuple(candidate_scores[order].tolist())

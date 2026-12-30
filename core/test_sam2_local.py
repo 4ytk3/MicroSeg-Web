@@ -319,10 +319,14 @@ class Sam21IntegrationTests(unittest.TestCase):
         logits[0, 0, 0, 3:5, 3:5] = 0
         logits[0, 0, 1, 2:6, 2:6] = 1
         # Candidate 2 is empty and ties with candidate 0.
-        output = Sam2ImageSegmentationOutput(pred_masks=logits, iou_scores=torch.tensor([[[0.1, 0.9, 0.1]]]))
-        with patch.object(self.adapter._model, "forward", return_value=output):
-            result = self.suggest(self.request)
-            masks = result.masks
+        output = Sam2ImageSegmentationOutput(pred_masks=logits, iou_scores=torch.tensor([[[-0.125, 1.5, -0.125]]]))
+        with patch.object(self.adapter._model, "forward", return_value=output) as forward:
+            masks, scores = self.adapter.predict_with_scores(self.request)
+            forward.assert_called_once()
+            self.assertEqual(scores, (1.5, -0.125, -0.125))
+            forward.reset_mock()
+            self.assertEqual(self.suggest(self.request).masks, masks)
+            forward.assert_called_once()
             self.assertEqual([sum(map(sum, mask)) for mask in masks], [16, 32, 0])
             self.assertTrue(masks[0][2][2] and masks[1][2][2])
             self.assertTrue(masks[0][3][3])

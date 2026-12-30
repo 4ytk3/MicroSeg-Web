@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from math import isfinite
 from typing import Protocol, TypeGuard
 
 from core.measure import Grid
@@ -169,6 +170,31 @@ class Suggestions:
 
 def _is_sequence(value: object) -> TypeGuard[Sequence[object]]:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview))
+
+
+def predict_candidates(
+    adapter: LocalAdapter, request: Request,
+) -> tuple[Sequence[Grid], tuple[int | float, ...] | None]:
+    """Call the adapter once and validate any scores in candidate order.
+
+    An optional predict_with_scores(request) returns (masks, predicted_ious).
+    """
+    predict_with_scores = getattr(adapter, "predict_with_scores", None)
+    if not callable(predict_with_scores):
+        return adapter.predict(request), None
+
+    masks, scores = predict_with_scores(request)
+    if not _is_sequence(masks) or not _is_sequence(scores):
+        raise ValueError("Expected sequences of masks and predicted IoUs")
+    scores = tuple(scores)
+    if len(scores) != len(masks):
+        raise ValueError("Expected one predicted IoU per mask")
+    try:
+        if all(type(score) in (int, float) and isfinite(score) for score in scores):
+            return masks, scores
+    except OverflowError:
+        pass
+    raise ValueError("Predicted IoUs must be finite numbers")
 
 
 def _freeze_mask(mask: object, image: GrayImage) -> BinaryMask:
