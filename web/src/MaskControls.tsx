@@ -8,6 +8,7 @@ type Props = {
   t: Copy;
   tools: ReturnType<typeof useMaskTools>;
   disabled: boolean;
+  splitActive: boolean;
   morphologyEnabled: boolean;
   morph: (operation: MaskMorphology) => void;
   expanded: boolean;
@@ -19,7 +20,7 @@ type Props = {
 
 const morphology = ['dilate', 'erode', 'fillHoles'] as const;
 
-export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph, expanded, supportsMasks,
+export function MaskControls({ id, t, tools, disabled, splitActive, morphologyEnabled, morph, expanded, supportsMasks,
   opacity, onOpacityChange, focusImage }: Props) {
   const { tool, feedback, candidates, accepted, cursor } = tools;
   const messages = {
@@ -32,7 +33,7 @@ export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph,
   const brushTools = ['addPixel', 'removePixel'] as const;
 
   function toolButton(mode: MaskTool) {
-    return <button key={mode} aria-pressed={tool === mode} onClick={() => {
+    return <button key={mode} disabled={splitActive} aria-pressed={tool === mode} onClick={() => {
       tools.chooseTool(tool === mode ? null : mode);
       if (tool !== mode) focusImage();
     }}>{t[mode]}</button>;
@@ -54,7 +55,7 @@ export function MaskControls({ id, t, tools, disabled, morphologyEnabled, morph,
       {!supportsMasks && <p className="drawing-help">{t.maskDimensions}</p>}
     </div>
     <div id={`suggest-${id}`} hidden={!expanded}>
-      {expanded && <fieldset className="editor-tools suggestion-tools" disabled={disabled || !supportsMasks}>
+      {expanded && <fieldset className="editor-tools suggestion-tools" disabled={disabled || splitActive || !supportsMasks}>
         <legend className="sr-only">{t.suggestTools}</legend>
         <label>{t.model} <select value={tools.model} onChange={event => tools.chooseModel(event.target.value as Model)}>
           {models.map(model => <option key={model} value={model}>{model === 'sam' ? 'SAM' : 'SAM 2.1'}</option>)}

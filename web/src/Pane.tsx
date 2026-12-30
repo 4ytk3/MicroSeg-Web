@@ -7,13 +7,14 @@ import { MaskPairControls } from './MaskPairControls';
 import type { Copy } from './copy';
 import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
+import { applyMaskSplit, isCurrentMaskSplit, isMaskSplitSeed, splitMask, type MaskSplitError, type MaskSplitParts } from './maskSplit';
 import { hasOpenPopover, isSpace, wheelAction, type HeldSpace, type WheelMode } from './navigation';
 import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics';
 import { PolygonMeasurements } from './PolygonMeasurements';
 import { editPolygons, removeAnnotation, measurePolygon, parseCalibration, stepHistory, type EditorState, type MaskAnnotation, type Point, type Polygon } from './polygon';
 import { maskSizeSupported } from './polygonExport';
 import { PreviewError, type Preview } from './preview';
-import { preservesSessionGeometry } from './session';
+import { canAcceptMask, preservesSessionGeometry } from './session';
 import { FIT, fitScale, pan, zoomAt, type Transform } from './transform';
 import { useMaskTools } from './useMaskTools';
 
@@ -67,7 +68,18 @@ type Props = {
 type Drag = { pointer: number } & (
   { kind: 'pan'; x: number; y: number; moved: boolean; outline: number | null; temporary: boolean }
   | { kind: 'vertex'; polygon: Polygon; index: number; offsetX: number; offsetY: number }
+  | { kind: 'split'; x: number; y: number; seed: Point }
 );
+
+type SplitMode = {
+  target: MaskAnnotation;
+  polygons: EditorState['polygons'];
+  scope: string;
+  cursor: Point;
+  first?: Point;
+  preview?: { second: Point; parts: MaskSplitParts };
+  error?: MaskSplitError;
+};
 
 const arrows: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -132,7 +144,15 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const selected = polygons.find(polygon => polygon.id === editor.selected);
   const tools = useMaskTools({ image, token, scope: suggestionScope, current: currentSuggestion,
     editor, hidden, change: changeEditor, strokeActivity: geometryActivity });
-  const morphologyEnabled = canUseMaskTools && !geometryEditing && tools.canMorph;
+  const [splitMode, setSplitMode] = useState<SplitMode | null>(null);
+  const canEditMask = canUseMaskTools && !geometryEditing && tools.canMorph;
+  const splitEnabled = canEditMask && editor.overlay && !tools.tool && !tools.canSuggest
+    && !tools.candidates.length && (tools.selected?.pixels ?? 0) >= 2;
+  const split = splitEnabled && splitMode && splitMode.scope === suggestionScope
+    && splitMode.polygons === editor.polygons && isCurrentMaskSplit(editor, hidden, splitMode.target) ? splitMode : null;
+  const splitFits = useMemo(() => splitEnabled && !!image && canAcceptMask(image, editor),
+    [splitEnabled, image, editor.polygons, editor.nextId]);
+  const morphologyEnabled = canEditMask && !split;
   const [otherMaskId, setOtherMaskId] = useState<number | null>(null);
   const [pairPreview, setPairPreview] = useState<MaskPairPreview | 'limit' | null>(null);
   const maskOptions = editor.overlay && tools.selected ? editor.polygons.filter((item): item is MaskAnnotation =>
@@ -141,6 +161,13 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   const pairEnabled = morphologyEnabled && !tools.tool;
   const pair = pairEnabled && pairPreview && pairPreview !== 'limit' && pairPreview.other === otherMask
     && isCurrentMaskPair(editor, hidden, pairPreview) ? pairPreview : null;
+
+  useLayoutEffect(() => {
+    if (splitMode && !split) {
+      if (drag.current?.kind === 'split') interruptGeometry();
+      setSplitMode(null);
+    }
+  }, [splitMode, split]);
 
   useLayoutEffect(() => {
     setOtherMaskId(null);
@@ -180,6 +207,52 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   function morph(operation: MaskMorphology) {
     if (morphologyEnabled && !drag.current && !hasOpenPopover()) tools.morph(operation);
   }
+
+  function canUseSplit() {
+    return splitEnabled && currentSuggestion() && !drag.current && !tools.gesture.current && !hasOpenPopover();
+  }
+
+  function startSplit() {
+    if (!imageNode.current || !viewport.current || !tools.selected || split || !splitFits || !canUseSplit()) return;
+    const { left, top, width, height } = viewport.current.getBoundingClientRect();
+    const rect = imageNode.current.getBoundingClientRect();
+    const cursor = pixelPoint(sourcePoint(left + width / 2, top + height / 2, rect));
+    setSplitMode({ target: tools.selected, polygons: editor.polygons, scope: suggestionScope, cursor });
+    viewport.current.focus();
+  }
+
+  function placeSplitSeed(point: Point) {
+    if (!split || split.preview || !canUseSplit()) return;
+    const mode = { ...split, cursor: point, error: undefined };
+    if (!isMaskSplitSeed(split.target.mask, point)) {
+      setSplitMode({ ...mode, error: 'seed' });
+    } else if (!split.first) {
+      setSplitMode({ ...mode, first: point });
+    } else {
+      const result = splitMask(split.target.mask, split.first, point);
+      setSplitMode(typeof result === 'string' ? { ...mode, error: result }
+        : { ...mode, preview: { second: point, parts: result } });
+    }
+  }
+
+  function stopSplit() {
+    if (drag.current?.kind === 'split') interruptGeometry();
+    setSplitMode(null);
+    viewport.current?.focus({ preventScroll: true });
+  }
+
+  function commitSplit() {
+    if (!image || !split?.preview || !splitFits || !canUseSplit()) return;
+    const { parts } = split.preview;
+    changeEditor((old, context) => {
+      if (context.geometryEditing || old.polygons !== split.polygons) return old;
+      const next = applyMaskSplit(old, context.hidden, image, split.target, parts);
+      if (!next) setPolygonWarning({ key: 'geometrySessionLimit' });
+      return next ?? old;
+    });
+    stopSplit();
+  }
+
   const renderedScale = scale * view.zoom;
   const imageStyle = image && {
     width: image.width * renderedScale, height: image.height * renderedScale,
@@ -337,6 +410,10 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     };
   }
 
+  function insideImage({ x, y }: Point) {
+    return !!image && x >= 0 && x < image.width && y >= 0 && y < image.height;
+  }
+
   function pixelPoint({ x, y }: Point): Point {
     return { x: Math.max(0, Math.min(image!.width - 1, Math.floor(x))),
       y: Math.max(0, Math.min(image!.height - 1, Math.floor(y))) };
@@ -381,6 +458,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
 
   function begin() {
     tools.cancel();
+    if (split) stopSplit();
     setPolygonWarning(null);
     setCursor(boundedPoint(image!.width / 2, image!.height / 2));
     changeEditor(old => ({ ...old, draft: [], overlay: true }));
@@ -443,9 +521,21 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     event.currentTarget.focus({ preventScroll: true });
     setPolygonWarning(null);
     const rect = imageNode.current!.getBoundingClientRect();
+    if (split && !split.preview) {
+      if (canUseSplit()) {
+        const point = sourcePoint(event.clientX, event.clientY, rect);
+        if (insideImage(point)) {
+          captured.current = { pointer: event.pointerId, rect };
+          drag.current = { kind: 'split', pointer: event.pointerId, x: event.clientX, y: event.clientY,
+            seed: pixelPoint(point) };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }
+      }
+      return;
+    }
     if (tools.tool && canUseMaskTools) {
       const point = sourcePoint(event.clientX, event.clientY, rect);
-      if (point.x >= 0 && point.x < image!.width && point.y >= 0 && point.y < image!.height
+      if (insideImage(point)
         && tools.start(event.pointerId, point, pixelPoint(point))) {
         captured.current = { pointer: event.pointerId, rect };
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -454,7 +544,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     }
     const target = event.target as Element;
     const vertex = editingEnabled ? target.getAttribute('data-vertex') : null;
-    const outline = target.getAttribute('data-outline');
+    const outline = split ? null : target.getAttribute('data-outline');
     event.currentTarget.setPointerCapture(event.pointerId);
     if (selected && vertex !== null) {
       captured.current = { pointer: event.pointerId, rect };
@@ -477,7 +567,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       return;
     }
     const previous = drag.current;
-    if (!scale || previous?.pointer !== event.pointerId) return;
+    if (!scale || previous?.pointer !== event.pointerId || previous.kind === 'split') return;
     if (previous.kind === 'vertex') {
       const point = geometryPoint(event);
       if (point) setPreview(vertexEdit(previous.polygon, previous.index, draggedPoint(point, previous)));
@@ -505,6 +595,12 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     if (drag.current !== previous) return;
     drag.current = null;
     setPreview(null);
+    if (previous.kind === 'split') {
+      if (point && insideImage(point) && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 3) {
+        placeSplitSeed(previous.seed);
+      }
+      return;
+    }
     if (previous.kind === 'vertex') {
       geometryActivity(false);
       if (point) applyVertex(previous.polygon, previous.index, draggedPoint(point, previous));
@@ -559,7 +655,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       const selected = editor.selected;
       if (event.target !== event.currentTarget || document.activeElement !== event.currentTarget
         || event.defaultPrevented || event.shiftKey || event.repeat || !editingEnabled || fileBusy
-        || draft || tools.tool || drag.current || tools.gesture.current || heldSpace.current
+        || draft || split || tools.tool || drag.current || tools.gesture.current || heldSpace.current
         || !editor.overlay || selected === null || hidden.has(selected)) return;
       event.preventDefault();
       changeEditor(old => removeAnnotation(old, selected));
@@ -573,7 +669,15 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     }
     const delta = arrows[event.key];
     const step = event.shiftKey ? 10 : 1;
-    if (captured.current && event.key === 'Escape') interruptGeometry();
+    if (split && event.key === 'Escape') stopSplit();
+    else if (split?.preview && event.key === 'Enter') commitSplit();
+    else if (split && !split.preview && delta) {
+      if (canUseSplit()) {
+        const point = pixelPoint({ x: split.cursor.x + delta[0] * step, y: split.cursor.y + delta[1] * step });
+        setSplitMode({ ...split, cursor: point });
+        revealPixel(point);
+      }
+    } else if (captured.current && event.key === 'Escape') interruptGeometry();
     else if (canUseMaskTools && event.key === 'Escape' && (tools.tool || tools.canSuggest)) tools.cancel();
     else if (canUseMaskTools && tools.tool && tools.cursor && delta) {
       if (!tools.gesture.current) {
@@ -605,12 +709,13 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     spaceEdit.current = false;
     if (!editingEnabled || !edit || hasOpenPopover() || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    if (canUseMaskTools && tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
+    if (split) placeSplitSeed(split.cursor);
+    else if (canUseMaskTools && tools.tool && tools.cursor) tools.applyCursor(tools.cursor);
     else if (draft) addPoint(cursor ?? draft.at(-1) ?? boundedPoint(image!.width / 2, image!.height / 2));
   }
 
   function history(redo: boolean) {
-    if (!editingEnabled || tools.gesture.current) return;
+    if (!editingEnabled || tools.gesture.current || drag.current?.kind === 'split') return;
     setPolygonWarning(null);
     changeEditor(old => stepHistory(old, redo));
   }
@@ -625,9 +730,18 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   }
 
   const label = `${t.field} ${id}`;
+  const splitHelpId = `split-help-${id}`;
+  const splitDescription = split?.preview ? t.splitKeysPreview : t.splitKeys;
+  const splitParts = split?.preview?.parts;
+  const splitFormat = splitParts && new Intl.NumberFormat(lang);
+  const splitStatus = splitParts && splitFormat
+    ? t.splitCounts(splitFormat.format(splitParts[0].pixelCount), splitFormat.format(splitParts[1].pixelCount))
+    : split?.first ? t.splitSecond : t.splitFirst;
+  const splitError = split?.error && { seed: t.splitSeed, disconnected: t.splitDisconnected, limit: t.pairLimit }[split.error];
   const previewWarning = image?.bitDepth === 16 ? `preview-warning-${id}` : undefined;
   const descriptions = [
     previewWarning,
+    split && splitHelpId,
     tools.tool && tools.tool !== 'addPixel' && tools.tool !== 'removePixel' && `mask-help-${id}`,
   ].filter(Boolean).join(' ');
   const identification = <span className="pane-identity-content" ref={identity}>
@@ -636,7 +750,12 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
   </span>;
 
   return (
-    <section className="pane" aria-labelledby={`pane-${id}`} data-active={active} onClick={activate} onKeyDown={historyKey}>
+    <section className="pane" aria-labelledby={`pane-${id}`} data-active={active} onClick={activate} onKeyDown={event => {
+      if (split && event.key === 'Escape' && !event.defaultPrevented && !hasOpenPopover()) {
+        event.preventDefault();
+        stopSplit();
+      } else historyKey(event);
+    }}>
       <div className="pane-head">
         <h2 id={`pane-${id}`} className="sr-only">{label}</h2>
         {compare
@@ -663,7 +782,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
           <IconButton icon="overlay" label={t.overlay} disabled={!!draft} aria-pressed={editor.overlay}
             onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
           <IconButton icon="suggest" label={t.suggestTools} aria-expanded={suggestionsOpen && inspectorVisible} aria-controls={`suggest-${id}`}
-            disabled={suggestionDisabled || !!draft || !maskSizeSupported(image.width, image.height)}
+            disabled={suggestionDisabled || !!draft || !!split || !maskSizeSupported(image.width, image.height)}
             onClick={() => {
               if (suggestionsOpen && inspectorVisible) {
                 tools.cancel();
@@ -678,7 +797,8 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             <IconButton icon="cancel" label={t.cancel} onClick={cancel} />
           </>}</div>
         </div>, rail)}
-      <div className="viewport" ref={viewport} data-loaded={!!image} data-drawing={editingEnabled && (!!draft || (canUseMaskTools && !!tools.tool))}
+      <div className="viewport" ref={viewport} data-loaded={!!image}
+        data-drawing={editingEnabled && (!!draft || (!!split && !split.preview) || (canUseMaskTools && !!tools.tool))}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
         aria-label={image ? `${t.field} ${id} · ${t.keyboard}` : undefined}
@@ -695,7 +815,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name} style={imageStyle} />
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
-              opacity={maskOpacity} overlap={pair?.overlap} />}
+              opacity={maskOpacity} overlap={pair?.overlap} split={split} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}
               viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
@@ -773,11 +893,22 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       </div>
       {image && inspector && createPortal(
         <div className="pane-inspection" data-field={id}>
-          <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft}
+          <MaskControls id={id} t={t} tools={tools} disabled={suggestionDisabled || !!draft} splitActive={!!split}
             morphologyEnabled={morphologyEnabled} morph={morph}
             expanded={suggestionsOpen} supportsMasks={maskSizeSupported(image.width, image.height)}
             opacity={maskOpacity} onOpacityChange={setMaskOpacity}
             focusImage={() => viewport.current?.focus({ preventScroll: true })} />
+          {tools.selected && editor.overlay && <div className="editor-tools" role="group" aria-label={t.splitMask}>
+            {split ? <>
+              <p className="drawing-help" role="status">{splitStatus}</p>
+              <p className="drawing-help" id={splitHelpId}>{splitDescription}</p>
+              {!split.preview && <span className="sr-only" role="status">x {split.cursor.x}, y {split.cursor.y}</span>}
+              {splitError && <p className="drawing-help error" role="alert">{splitError}</p>}
+              {split.preview && <button type="button" disabled={!splitFits} onClick={commitSplit}>{t.splitApply}</button>}
+              <button type="button" onClick={stopSplit}>{t.splitCancel}</button>
+            </> : <button type="button" disabled={!splitFits} onClick={startSplit}>{t.splitMask}</button>}
+            {splitEnabled && !splitFits && <p className="drawing-help" role="status">{t.geometrySessionLimit}</p>}
+          </div>}
           {tools.selected && maskOptions.length > 0 && <MaskPairControls t={t} lang={lang} selected={tools.selected}
             options={maskOptions} other={otherMask} choose={setOtherMaskId} enabled={pairEnabled}
             pair={pair} limit={pairEnabled && pairPreview === 'limit'} preview={previewPair} apply={applyPair} />}

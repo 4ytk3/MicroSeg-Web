@@ -16,6 +16,11 @@ export type EditableMask = BinaryMask & {
   tileBytes?: number;
 };
 
+export function maskPixelAt(mask: EditableMask, { x, y }: Point) {
+  const tile = mask.tiles?.get(y >> TILE_SHIFT)?.get(x >> TILE_SHIFT);
+  return tile ? tile[(y & TILE_OFFSET) * TILE_SIZE + (x & TILE_OFFSET)] : mask.pixels[y * mask.width + x];
+}
+
 export function editMaskSegment(mask: EditableMask, start: Point, end: Point, value: 0 | 1): EditableMask {
   let tiles: Map<number, ReadonlyMap<number, Uint8Array>> | undefined;
   const changedRows = new Map<number, TileRow>();
