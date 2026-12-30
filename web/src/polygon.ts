@@ -125,7 +125,7 @@ function maskBuffers(polygons: Annotation[]) {
   return polygons.flatMap(item => 'mask' in item ? [item.mask.pixels.buffer] : []);
 }
 
-function boundHistory(state: EditorState, previous: Snapshot): EditorState {
+function boundHistory(state: EditorState, previous: Snapshot, retainRedo = false): EditorState {
   if (!state.polygons.some(item => 'mask' in item) && !previous.polygons.some(item => 'mask' in item)) return state;
   // Only charge unique buffers retained by history. Selection, exclusion and
   // polygon edits normally share the current masks.
@@ -157,7 +157,9 @@ function boundHistory(state: EditorState, previous: Snapshot): EditorState {
   }
 
   // Keep contiguous history in both directions, prioritizing the nearest steps.
-  let past = 0, future = 0;
+  let past = 0;
+  // Keep the step just undone available before considering older snapshots.
+  let future = retainRedo && fit(state.future, 0) ? 1 : 0;
   let older = true, later = true;
   while (older || later) {
     older = older && fit(state.past, past);
@@ -184,5 +186,5 @@ export function stepHistory(state: EditorState, redo: boolean): EditorState {
   const rest = source.slice(0, -1);
   return boundHistory(redo
     ? { ...state, ...next, future: rest, past: [...state.past, snapshot(state)] }
-    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] }, state);
+    : { ...state, ...next, past: rest, future: [...state.future, snapshot(state)] }, state, !redo);
 }

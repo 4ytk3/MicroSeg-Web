@@ -291,6 +291,9 @@ footer { padding: 4px 10px; color: var(--muted); font-size: 11px; border-top: 1p
 
 .mask-controls { display: grid; gap: 4px; }
 .mask-controls select { max-width: 100%; font: inherit; }
+.mask-pair-tools label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.mask-pair-tools select { max-width: 100%; font: inherit; }
+.mask-pair-tools button { max-width: 100%; overflow-wrap: anywhere; }
 .mask-opacity {
   display: grid; grid-template-columns: auto minmax(44px, 1fr) 4ch; align-items: center;
   gap: 6px; width: min(100%, 240px); min-height: 28px;
