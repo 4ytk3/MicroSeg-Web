@@ -1822,16 +1822,21 @@ def compare_keyboard_focus(page, source):
             inspector = page.get_by_role("complementary", name="Inspector", exact=True)
             expect(inspector.locator(".polygon-row")).to_have_count(4)
             calibration = inspector.get_by_role("textbox", name="Calibration (nm/px)")
+            statistics = inspector.get_by_role("button", name="Particle statistics", exact=True)
             inspector.locator(".polygon-row .object-select").first.focus()
             calibration.evaluate("""node => {
                 const port = node.closest('.inspector-content');
                 port.scrollTop += node.getBoundingClientRect().top - port.getBoundingClientRect().top - 4;
             }""")
             page.keyboard.press("Shift+Tab")
+            visible_focus(statistics, (width, "scrolled inspector particle statistics", "reverse"))
+            page.keyboard.press("Shift+Tab")
             visible_focus(calibration, (width, "scrolled inspector calibration"))
             page.set_viewport_size({"width": 320, "height": 800})
             calibration.fill("1e308")
             calibration.press("Tab")
+            visible_focus(statistics, (320, "particle statistics"))
+            page.keyboard.press("Tab")
             first_row = inspector.get_by_role("button", name="Polygon 1", exact=True)
             visible_focus(first_row, (320, "object row"))
             first_row.press("Enter")

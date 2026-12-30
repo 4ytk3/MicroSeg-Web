@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { IconButton } from './IconButton';
 import type { Copy } from './copy';
+import { ParticleStatisticsPanel, type StatisticsControls } from './ParticleStatisticsPanel';
 import { editPolygons, removeAnnotation, parseCalibration, type EditorState, type Annotation } from './polygon';
 import { calibratedArea } from './polygonExport';
 import { PolygonCsvExport, PolygonMaskExport } from './PolygonExports';
@@ -14,11 +15,12 @@ type Props = {
   width: number;
   height: number;
   hidden: ReadonlySet<number>;
+  statistics: StatisticsControls;
   toggleVisibility: (id: number) => void;
   change: (update: (editor: EditorState) => EditorState) => void;
 };
 
-export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility }: Props) {
+export function PolygonMeasurements({ id, t, lang, editor, polygons, width, height, change, hidden, toggleVisibility, statistics }: Props) {
   const exportButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -35,6 +37,7 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
   const total = included.reduce((sum, polygon) => sum + polygon.pixels, 0);
   const drawing = editor.draft !== null;
   const selected = polygons.find(polygon => polygon.id === editor.selected);
+  const committedSelection = editor.polygons.find(polygon => polygon.id === editor.selected);
   const annotationName = (polygon: Annotation) => `${'mask' in polygon ? t.mask : t.polygon} ${count.format(polygon.id)}`;
 
   function area(pixels: number) {
@@ -76,15 +79,28 @@ export function PolygonMeasurements({ id, t, lang, editor, polygons, width, heig
         </div>
         {invalidCalibration && <span id={`calibration-error-${id}`} className="error">{t.calibrationError}</span>}
       </div>
+      <div className="statistics-disclosure">
+        <button type="button" id={`statistics-toggle-${id}`} aria-expanded={statistics.open} aria-controls={`statistics-${id}`}
+          onClick={statistics.toggle}>{t.statistics}</button>
+      </div>
+      <div id={`statistics-${id}`} role="region" aria-labelledby={`statistics-toggle-${id}`} hidden={!statistics.open}>
+        {statistics.distribution && <ParticleStatisticsPanel t={t} lang={lang} width={width} height={height}
+          scale={calibration} selected={committedSelection} distribution={statistics.distribution}
+          setWeighting={statistics.setWeighting} activeBin={statistics.activeBin} setBin={statistics.setBin}
+          canHighlight={statistics.canHighlight} />}
+      </div>
       {polygons.length > 0 && <ul className="polygon-list" aria-label={polygons.some(item => 'mask' in item) ? t.annotations : t.polygons}>
         {polygons.map(polygon => {
           const name = annotationName(polygon);
           const value = area(polygon.pixels);
           const actions = `object-actions-${id}-${polygon.id}`;
-          return <li key={polygon.id} data-selected={editor.selected === polygon.id}>
+          const highlighted = statistics.highlighted?.has(polygon.id);
+          const description = [value, polygon.excluded && t.excluded, highlighted && t.inHighlightedBin].filter(Boolean).join(' · ');
+          return <li key={polygon.id} data-selected={editor.selected === polygon.id}
+            data-statistics-highlight={highlighted || undefined}>
             <div className="polygon-row" role="group" aria-label={name}>
               <button className="object-select" aria-label={name}
-                aria-description={polygon.excluded ? `${value} · ${t.excluded}` : value}
+                aria-description={description}
                 aria-pressed={editor.selected === polygon.id} disabled={drawing}
                 onClick={() => change(old => ({ ...old, selected: polygon.id }))}>
                 <span>{name}</span>
