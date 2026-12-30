@@ -5,9 +5,13 @@ export type DisplayAdjustments = {
   denoise: boolean;
   frequency: 'off' | FrequencyMode;
   cutoff: number;
+  beforeAfter: boolean;
+  divider: number;
 };
 
-export const ORIGINAL_DISPLAY: DisplayAdjustments = { contrast: 100, denoise: false, frequency: 'off', cutoff: 0.1 };
+export const ORIGINAL_DISPLAY: DisplayAdjustments = {
+  contrast: 100, denoise: false, frequency: 'off', cutoff: 0.1, beforeAfter: false, divider: 50,
+};
 
 export function reducePreviewNoise({ data, width, height }: Pick<ImageData, 'data' | 'width' | 'height'>) {
   const stride = width * 4;

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reducePreviewNoise } from '../src/displayAdjustments.ts';
+import { ORIGINAL_DISPLAY, reducePreviewNoise } from '../src/displayAdjustments.ts';
+
+test('display reset turns off before/after and centers the divider', () => {
+  assert.equal(ORIGINAL_DISPLAY.beforeAfter, false);
+  assert.equal(ORIGINAL_DISPLAY.divider, 50);
+});
 
 test('denoise uses original cross neighbors and repeats edge pixels', () => {
   const values = [48, 48, 48, 48, 240, 48, 48, 48, 240];

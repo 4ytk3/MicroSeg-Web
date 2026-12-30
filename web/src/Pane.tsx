@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from './IconButton';
 import { MaskControls } from './MaskControls';
@@ -276,6 +276,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     width: image.width * renderedScale, height: image.height * renderedScale,
     transform: `translate(calc(-50% + ${view.x * scale}px), calc(-50% + ${view.y * scale}px))`,
   };
+  const { beforeAfter, divider } = display;
+  // Use one viewport-space boundary for both clips, snapped away from fractional CSS pixels.
+  const comparisonStyle = beforeAfter ? {
+    '--display-divider': divider === 100 ? '100%' : `${Math.round(size.width * divider / 100)}px`,
+  } as CSSProperties : undefined;
   const denoised = display.denoise && noiseStatus === 'ready';
   const frequencySupported = image && supportsFrequency(image.width, image.height);
   const filtering = display.frequency !== 'off';
@@ -855,7 +860,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             <IconButton icon="cancel" label={t.cancel} onClick={cancel} />
           </>}</div>
         </div>, rail)}
-      <div className="viewport" ref={viewport} data-loaded={!!image}
+      <div className="viewport" ref={viewport} data-loaded={!!image} data-before-after={beforeAfter || undefined} style={comparisonStyle}
         data-drawing={editingEnabled && (!!draft || (!!split && !split.preview) || (canUseMaskTools && !!tools.tool))}
         tabIndex={image ? 0 : undefined}
         role={image ? 'group' : undefined}
@@ -870,12 +875,18 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
         onPointerUp={end} onPointerCancel={abortPointer} onLostPointerCapture={abortPointer}>
         {image ? (
           <>
-            <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name}
-              style={{ ...imageStyle, filter: denoised || filtered ? undefined : contrast, opacity: denoised || filtered ? 0 : undefined }} />
-            {display.denoise && <canvas ref={noiseLayer} className="preview-denoise" aria-hidden="true"
-              style={{ ...imageStyle, filter: contrast, visibility: denoised && !filtered ? undefined : 'hidden' }} />}
-            {filtering && <canvas ref={frequency.layer} className="preview-frequency" aria-hidden="true"
-              style={{ ...imageStyle, filter: contrast, visibility: filtered ? undefined : 'hidden' }} />}
+            {beforeAfter && <div className="preview-original" aria-hidden="true">
+              <img draggable={false} src={image.url} alt="" style={imageStyle} />
+            </div>}
+            <div className="preview-adjusted">
+              <img ref={imageNode} draggable={false} src={image.url} alt={image.file.name}
+                style={{ ...imageStyle, filter: denoised || filtered ? undefined : contrast, opacity: denoised || filtered ? 0 : undefined }} />
+              {display.denoise && <canvas ref={noiseLayer} className="preview-denoise" aria-hidden="true"
+                style={{ ...imageStyle, filter: contrast, visibility: denoised && !filtered ? undefined : 'hidden' }} />}
+              {filtering && <canvas ref={frequency.layer} className="preview-frequency" aria-hidden="true"
+                style={{ ...imageStyle, filter: contrast, visibility: filtered ? undefined : 'hidden' }} />}
+            </div>
+            {beforeAfter && divider > 0 && divider < 100 && <div className="preview-divider" aria-hidden="true" />}
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
               opacity={maskOpacity} overlap={pair?.overlap} split={split} />}
@@ -938,17 +949,17 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             </div>
             <IconButton icon="adjustments" label={t.displayAdjustments} popoverTarget={`display-adjustments-${id}`}
               aria-busy={frequency.status === 'pending'}
-              data-adjusted={!!contrast || display.denoise || filtering} />
+              data-adjusted={!!contrast || display.denoise || filtering || beforeAfter} />
             <div id={`display-adjustments-${id}`} className="control-popover display-adjustments"
               popover="auto" role="group" aria-label={t.displayAdjustments}>
-              <label className="display-contrast">
+              <label className="display-range">
                 {t.contrast}
                 <input type="range" min={50} max={150} step={10} value={display.contrast} aria-valuetext={`${display.contrast}%`}
                   onChange={event => setDisplay({ ...display, contrast: event.currentTarget.valueAsNumber })} />
                 <span aria-hidden="true">{display.contrast}%</span>
               </label>
               <div className="display-row">
-                <label className="display-denoise">
+                <label className="display-toggle">
                   <input type="checkbox" checked={display.denoise}
                     onChange={event => setDisplay({ ...display, denoise: event.currentTarget.checked })} />
                   {t.denoise}
@@ -977,6 +988,17 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                 {display.frequency === 'high' && <span>{t.highOffset}</span>}
                 {frequencyError && <span className="error">{t.frequencyFailed}</span>}
               </>}
+              <label className="display-toggle">
+                <input type="checkbox" checked={beforeAfter}
+                  onChange={event => setDisplay({ ...display, beforeAfter: event.currentTarget.checked })} />
+                {t.beforeAfter}
+              </label>
+              {beforeAfter && <label className="display-range">
+                {t.previewDivider}
+                <input type="range" min={0} max={100} step={1} value={divider} aria-valuetext={t.previewDividerValue(divider)}
+                  onChange={event => setDisplay({ ...display, divider: event.currentTarget.valueAsNumber })} />
+                <span aria-hidden="true">{divider}%</span>
+              </label>}
             </div>
           </div>
           <div className="view-tools">
