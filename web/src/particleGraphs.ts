@@ -34,7 +34,7 @@ function rgb(hex: string) {
 }
 
 // Keep close diameters distinct, without rounding a large finite value to Infinity.
-function diameterLabels(values: number[], digits: number) {
+export function diameterLabels(values: number[], digits: number) {
   const format = (value: number) => value >= 1e6 || value < 1e-3 ? value.toExponential() : String(value);
   const count = new Set(values).size;
   for (; digits < 17; digits++) {
@@ -44,7 +44,8 @@ function diameterLabels(values: number[], digits: number) {
   return values.map(format);
 }
 
-function share(fraction: number) {
+export function share(fraction: number) {
+  if (fraction === 0) return '0%';
   const percent = fraction * 100;
   if (percent > 99.99 && percent < 100) return '>99.99%';
   const rounded = Number(percent.toPrecision(4));

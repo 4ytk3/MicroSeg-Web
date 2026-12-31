@@ -9,7 +9,7 @@ import { calibratedLength, measureParticleShape } from './particleShape';
 import { compareParticleSamples, sameSampleImages, type SampleImage, type SampleRow } from './particleSamples';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
-import { GraphExports } from './PolygonExports';
+import { GraphExports, ReportExport } from './PolygonExports';
 import { calibratedArea } from './polygonExport';
 import './particleStatistics.css';
 
@@ -500,6 +500,8 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ f
         <div className="statistics-x-label">{t.equivalentDiameter} ({unit})</div>
       </div>
       <GraphExports field={field} lang={lang} disabled={graphDisabled} distribution={distribution} />
+      <ReportExport lang={lang} disabled={graphDisabled} distribution={distribution}
+        annotations={annotations} hidden={hidden} width={width} height={height} scale={scale} />
       <div className="statistics-highlight-status" role="status">
         {activeBin && `${range(activeBin)} · ${binCount(activeBin)}`}
       </div>

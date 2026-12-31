@@ -1,4 +1,4 @@
-import { visibleDistribution, type Sample } from './particleSamples.ts';
+import { skippedCounts, visibleDistribution, type Sample } from './particleSamples.ts';
 import { parseCalibration } from './polygon.ts';
 import { measurementRows } from './polygonExport.ts';
 import { MAX_PIXELS } from './preview.ts';
@@ -48,9 +48,7 @@ export function excelWorkbook(sample: Sample) {
     if (typeof row[1] === 'number' && row[1] >= 1e15) row[1] = String(row[1]);
   }
 
-  const excluded = polygons.filter(p => p.excluded).length;
-  const invisible = polygons.filter(p => !p.excluded && hidden.has(p.id)).length;
-  const empty = polygons.filter(p => !p.excluded && !hidden.has(p.id) && p.pixels === 0).length;
+  const { excluded, invisible, empty } = skippedCounts(polygons, hidden);
   const status = scale === null ? 'uncalibrated' : Number.isNaN(scale) ? 'invalid' : 'calibrated';
   const summary: Cell[][] = [
     ['weighting', 'n', 'ECD_unit', 'D10', 'D50', 'D90', 'calibration', 'scale_nm_per_px',
