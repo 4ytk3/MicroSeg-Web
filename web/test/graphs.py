@@ -64,9 +64,17 @@ def check_files(svg, pdf, areas, weighting, scale):
                 label, = [s for s in labels if s.startswith(f"D{q} ")]
                 _, diameter, units = label.split()
                 assert units == unit
-                assert math.isclose(float(diameter), 2 * (scale or 1) * math.sqrt(area / math.pi), rel_tol=5e-6)
+                assert math.isclose(float(diameter), 2 * math.sqrt(area / math.pi) * (scale or 1), rel_tol=5e-6)
         running += weight
     close(steps, expected + [640, 360])
+    ticks = [float(x) for x in re.findall(rb'M([\d.]+) 500 L[\d.]+ 505"', svg)]
+    close([float(x) for x in re.findall(r"([\d.]+) 80 m [\d.]+ 75 l S", text)], ticks)
+    if lo == hi:
+        close(ticks, [360])
+    else:
+        close([ticks[0], ticks[-1]], [96, 624])
+        for tick in ticks:
+            assert math.isclose((tick - 96) / 88, round((tick - 96) / 88), abs_tol=1e-6)
     top = math.ceil(5 * max(bins) / total) * 20
     assert f"{top}%" in labels
     assert len(bars) == sum(bool(b) for b in bins)
@@ -195,6 +203,28 @@ def run():
         graphs([1], "area", None)
         button("Show Mask 1").click()
         expect(group).to_have_count(0)
+
+        # Subnormal calibration used to move the middle step and collapse the last bin.
+        areas = [1, 10, 24]
+        tiny = json.loads(session(image, 20))
+        tiny["polygons"] = [mask(i, [(x, i) for x in range(area)]) for i, area in enumerate(areas, 1)]
+        load("Load edits", tiny)
+        expect(button("Particle statistics")).to_have_attribute("aria-expanded", "false")
+        button("Particle statistics").press("Enter")
+        curve = inspector.locator(".statistics-curve path")
+        for weighting in ("count", "area"):
+            button(f"By {weighting}").press("Enter")
+            calibration.fill("")
+            raw = graphs(areas, weighting, None)
+            path = curve.get_attribute("d")
+            for value in ("5e-324", "1e-323", "1.5e-323", "2e-323"):
+                calibration.fill(value)
+                expect(inspector.locator(".statistics-x-label")).to_contain_text("(px)")
+                expect(curve).to_have_attribute("d", path)
+                assert graphs(areas, weighting, None) == raw
+            calibration.fill("1e-310")
+            expect(inspector.locator(".statistics-x-label")).to_contain_text("(nm)")
+            graphs(areas, weighting, 1e-310)
 
         # Reuse the same IDs with different areas and units, then replace the image.
         dense = json.loads(session(image, 20))

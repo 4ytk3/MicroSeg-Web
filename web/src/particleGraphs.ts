@@ -127,14 +127,16 @@ export function particleGraph(distribution: ParticleSizeDistribution, format: 's
   const peak = Math.max(...histogram.map(bin => bin.fraction));
   const top = Math.ceil(peak * 5) * 20;
   axes(histBase, 'Histogram', 'Share', top);
-  const binWidth = span / histogram.length;
-  histogram.forEach(({ fraction }, i) => {
+  histogram.forEach(bin => {
+    const { fraction } = bin;
     if (!fraction) return;
-    const center = left + (i + 0.5) * binWidth;
-    const w = min === max ? 84 : binWidth * 0.96;
+    const start = x(bin.min), end = x(bin.max);
+    const center = (start + end) / 2;
+    // A closed point bin at the maximum gets a narrow mark at that diameter.
+    const w = min === max ? 84 : start === end ? 2 : (end - start) * 0.96;
     const h = fraction * 100 / top * plotHeight;
     rect(center - w / 2, histBase - h, w, h, bar);
-    if (binWidth >= 75) numberLabel(center, histBase + 19, share(fraction));
+    if (w >= 72) numberLabel(center, histBase + 19, share(fraction));
   });
 
   axes(curveBase, 'Cumulative distribution', 'Cumulative share', 100);

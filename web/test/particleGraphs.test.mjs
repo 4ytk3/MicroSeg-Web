@@ -81,3 +81,44 @@ test('PDF has real object offsets, vector operators and a byte-counted content s
   assert.match(stream, /361\.76 290 84\.48 50 re f/);
   assert.match(stream, /\(Equivalent circle diameter \\\(ECD\\\) \[nm\]\) Tj/);
 });
+
+for (const weighting of ['count', 'area']) {
+  for (const format of ['svg', 'pdf']) {
+    test(`${format} and viewer retain the px axis when subnormal rounding distorts ${weighting} bins or steps`, async () => {
+      const areas = [1, 10, 24];
+      const px = sample(areas, '', weighting);
+      assert.deepEqual(px.histogram.map(bin => bin.ids), [[1], [], [], [2], [], [3]]);
+      const expected = await particleGraph(px, format).text();
+      for (const scale of ['5e-324', '1e-323', '1.5e-323', '2e-323']) {
+        const actual = sample(areas, scale, weighting);
+        assert.ok(await particleGraph(actual, format).text() === expected, scale);
+        assert.deepEqual(actual, px);
+      }
+      assert.equal(sample([10], '5e-324', weighting).unit, 'nm');
+      assert.equal(sample(areas, '1e-310', weighting).unit, 'nm');
+    });
+  }
+}
+
+test('subnormal calibration must preserve both cuts and steps independently', () => {
+  // Only the endpoints are observed, but the last cut collides with the maximum.
+  assert.deepEqual(sample([1, 24], '5e-324'), sample([1, 24]));
+  // Six equal intervals survive, but adding area 3 moves its step to 1/4 of the axis.
+  assert.equal(sample([1, 19], '1.5e-323').unit, 'nm');
+  assert.deepEqual(sample([1, 3, 19], '1.5e-323'), sample([1, 3, 19]));
+});
+
+test('a closed point bin on the original axis is drawn at the last tick and CDF step', async () => {
+  const data = sample([Number.MAX_SAFE_INTEGER - 13, Number.MAX_SAFE_INTEGER]);
+  const last = data.histogram.at(-1);
+  assert.equal(last.min, last.max);
+  assert.deepEqual(last.ids, [2]);
+  const svg = await particleGraph(data, 'svg').text();
+  const pdf = await particleGraph(data, 'pdf').text();
+  assert.match(svg, /<rect x="623" [^>]*width="2"/);
+  assert.match(svg, /L624 360 L640 360/);
+  assert.match(svg, /M624 500 L624 505/);
+  assert.match(pdf, /623 290 2 [\d.]+ re f/);
+  assert.match(pdf, /624 220 l 640 220 l S/);
+  assert.match(pdf, /624 80 m 624 75 l S/);
+});
