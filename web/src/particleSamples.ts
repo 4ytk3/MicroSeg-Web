@@ -1,5 +1,5 @@
 import { particleSizeDistribution, type ParticleSizeDistribution } from './particleStatistics.ts';
-import { parseCalibration, type EditorState } from './polygon.ts';
+import { parseCalibration, type Annotation, type EditorState } from './polygon.ts';
 import { hashOriginal } from './session.ts';
 
 type Weighting = ParticleSizeDistribution['weighting'];
@@ -12,6 +12,17 @@ export type SampleRow = { id: number; duplicateOf: number } | (
 export function visibleDistribution({ polygons, hidden, calibration }: Sample, weighting: Weighting) {
   return particleSizeDistribution(polygons.filter(item => !hidden.has(item.id)),
     { scale: parseCalibration(calibration), weighting, binCount: 6 });
+}
+
+// Count each omitted annotation once, even if an excluded object is also hidden.
+export function skippedCounts(polygons: readonly Annotation[], hidden: ReadonlySet<number>) {
+  let excluded = 0, invisible = 0, empty = 0;
+  for (const item of polygons) {
+    if (item.excluded) excluded++;
+    else if (hidden.has(item.id)) invisible++;
+    else if (!item.pixels) empty++;
+  }
+  return { excluded, invisible, empty };
 }
 
 // Compare immutable input references, including the order that determines the reference.

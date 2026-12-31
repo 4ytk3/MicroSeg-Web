@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { excelWorkbook, ExcelLimitError } from './excel';
 import { canExportImageJRoi, encodeImageJRoi } from './imagej';
 import { particleGraph } from './particleGraphs';
+import { particleReport, type ReportConditions } from './particleReport';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Sample } from './particleSamples';
 import { parseCalibration, type Annotation } from './polygon';
-import { downloadPolygonFile, MaskSizeError, polygonMask, scaleImage } from './polygonDownload';
+import { downloadFile, downloadPolygonFile, MaskSizeError, polygonMask, scaleImage } from './polygonDownload';
 import { polygonCsv } from './polygonExport';
 import type { Preview } from './preview';
 import { presentationBar } from './scaleBar';
@@ -14,6 +15,8 @@ import './polygonExports.css';
 const labels = {
   ja: {
     graphs: 'グラフを保存',
+    report: '解析レポートを保存 (HTML)',
+    reportHint: '現在の画像の解析条件と粒径分布を印刷用に保存',
     graphDownload: (format: string) => `粒径分布を ${format} で保存`,
     csv: '集計対象の CSV',
     excel: '計測と統計の Excel (.xlsx)',
@@ -29,6 +32,8 @@ const labels = {
   },
   en: {
     graphs: 'Save graphs',
+    report: 'Save analysis report (HTML)',
+    reportHint: 'Save printable analysis conditions and particle sizes for the current image only',
     graphDownload: (format: string) => `Download particle distribution as ${format}`,
     csv: 'Included objects CSV',
     excel: 'Excel workbook (.xlsx)',
@@ -92,6 +97,15 @@ export function GraphExports({ field, lang, disabled, distribution }: ExportProp
         text={text} disabled={disabled} run={() => downloadPolygonFile(particleGraph(distribution, format), field, undefined, format)} />
     )}
   </div>;
+}
+
+export function ReportExport({ disabled, distribution, ...conditions }: ReportConditions & {
+  disabled: boolean;
+  distribution: ParticleSizeDistribution;
+}) {
+  const text = labels[conditions.lang === 'ja' ? 'ja' : 'en'];
+  return <ExportButton label={text.report} hint={text.reportHint} text={text} disabled={disabled}
+    run={() => downloadFile(particleReport(distribution, conditions), 'microseg-particle-report.html')} />;
 }
 
 export function ScaleImageExport({ field, lang, disabled, image, source, calibration, current }: ExportProps & {

@@ -90,11 +90,15 @@ export function downloadPolygonFile(blob: Blob, field: string, polygonId?: numbe
     : format === 'scale' ? `scale-${suffix}.png`
     : polygonId === undefined ? `polygons-${suffix}.csv`
     : format === 'roi' ? `polygon-${polygonId}-${suffix}.roi` : `polygon-${polygonId}-mask-${suffix}.png`;
+  downloadFile(blob, `microseg-${field}-${name}`);
+}
+
+export function downloadFile(blob: Blob, name: string) {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
   try {
     link.href = url;
-    link.download = `microseg-${field}-${name}`;
+    link.download = name;
     link.hidden = true;
     document.body.append(link);
     link.click();
