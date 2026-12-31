@@ -9,6 +9,7 @@ import { calibratedLength, measureParticleShape } from './particleShape';
 import { compareParticleSamples, sameSampleImages, type SampleImage, type SampleRow } from './particleSamples';
 import type { ParticleSizeDistribution } from './particleStatistics';
 import type { Annotation } from './polygon';
+import { GraphExports } from './PolygonExports';
 import { calibratedArea } from './polygonExport';
 import './particleStatistics.css';
 
@@ -35,6 +36,8 @@ type MeasurementProps = {
 };
 
 type Props = MeasurementProps & Pick<StatisticsControls, 'setWeighting' | 'activeBin' | 'setBin'> & {
+  field: string;
+  graphDisabled: boolean;
   annotations: readonly Annotation[];
   hidden: ReadonlySet<number>;
   selected?: Annotation;
@@ -391,7 +394,7 @@ function ImageComparison({ t, lang, weighting, emptyWeights, format }: Pick<Prop
   </section>;
 }
 
-export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ distribution, annotations, hidden, selected, width, height, scale, t, lang,
+export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ field, graphDisabled, distribution, annotations, hidden, selected, width, height, scale, t, lang,
   setWeighting, activeBin, setBin, canHighlight }: Props) {
   const visible = useMemo(() => annotations.filter(item => !hidden.has(item.id)), [annotations, hidden]);
   const sample = useMemo(() => visible.filter(item => !item.excluded && item.pixels > 0), [visible]);
@@ -496,6 +499,7 @@ export const ParticleStatisticsPanel = memo(function ParticleStatisticsPanel({ d
         </div>
         <div className="statistics-x-label">{t.equivalentDiameter} ({unit})</div>
       </div>
+      <GraphExports field={field} lang={lang} disabled={graphDisabled} distribution={distribution} />
       <div className="statistics-highlight-status" role="status">
         {activeBin && `${range(activeBin)} · ${binCount(activeBin)}`}
       </div>

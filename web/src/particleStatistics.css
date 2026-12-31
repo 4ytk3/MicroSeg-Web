@@ -42,6 +42,8 @@
   display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px;
 }
 .statistics-toolbar button { font-size: 11px; min-height: 24px; }
+.statistics-toolbar.graph-exports { justify-content: flex-end; align-items: center; }
+.graph-exports > span { margin-inline-end: auto; }
 .statistics-clear { padding: 2px 4px; border-color: transparent; }
 .statistics-clear[aria-disabled="true"] { color: var(--muted); cursor: default; background: transparent; }
 .statistics-charts { display: grid; gap: 3px; min-width: 0; color: var(--muted); font-size: 11px; }

@@ -88,6 +88,17 @@ function displayCuts(cuts: BinCut[], diameters: number[], scale: number, compact
   });
 }
 
+// Subnormal rounding can move a step or a cut even when all observations remain distinct.
+function preservesAxis(px: number[], nm: number[], cuts: BinCut[], calibrated: BinCut[]) {
+  const pxSpan = px.at(-1)! - px[0];
+  if (nm[0] >= 2 ** -1022 || pxSpan === 0) return true;
+  const nmSpan = nm.at(-1)! - nm[0];
+  const aligned = (raw: number, scaled: number) =>
+    Math.abs((raw - px[0]) / pxSpan - (scaled - nm[0]) / nmSpan) <= 1e-8;
+  return nm.every((value, i) => aligned(px[i], value))
+    && calibrated.every((cut, i) => aligned(cuts[i].diameter, cut.diameter));
+}
+
 export function particleSizeDistribution(annotations: readonly CachedArea[],
   { scale = null, weighting = 'count', binCount = 10 }: Options = {}): ParticleSizeDistribution {
   if (weighting !== 'count' && weighting !== 'area') throw new TypeError('Invalid particle weighting');
@@ -127,7 +138,7 @@ export function particleSizeDistribution(annotations: readonly CachedArea[],
     const separates = nm[0] > 0 && Number.isFinite(nm[count - 1])
       && nm.every((diameter, i) => i === 0 || px[i] === px[i - 1] || diameter > nm[i - 1]);
     const calibratedCuts = separates ? displayCuts(cuts, nm, scale, false) : null;
-    if (calibratedCuts) {
+    if (calibratedCuts && preservesAxis(px, nm, cuts, calibratedCuts)) {
       cuts = calibratedCuts;
       for (const [i, particle] of particles.entries()) particle.diameter = nm[i];
     } else {

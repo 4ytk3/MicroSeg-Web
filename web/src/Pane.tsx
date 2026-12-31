@@ -1056,7 +1056,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             select={selected => changeEditor(old => old.selected === selected ? old : { ...old, selected })} />}
           <PolygonMeasurements id={id} t={t} lang={lang} editor={editor}
             polygons={visiblePolygons} width={image.width} height={image.height} change={changeEditor}
-            imageJ={{ scope: suggestionScope, disabled: inspectorEditDisabled, current: canEditFromInspector }}
+            inspectorEdit={{ scope: suggestionScope, disabled: inspectorEditDisabled, current: canEditFromInspector }}
             scaleImage={<ScaleImageExport key={`${suggestionScope}:${editor.calibration}`} field={id} lang={lang}
               image={image} source={imageNode} calibration={editor.calibration}
               disabled={inspectorEditDisabled} current={currentSuggestion} />}
