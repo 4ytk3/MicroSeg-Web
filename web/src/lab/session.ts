@@ -15,20 +15,56 @@ const denied = (error: unknown) => error instanceof AuthError && error.status ==
 const unavailable = (error: unknown) =>
   !(error instanceof AuthError) || !error.status || error.status === 429 || error.status >= 500;
 
-export function createSession(publish: (state: LabState) => void, changed: () => void, api = authApi()) {
+export type WorkspaceSession = {
+  key: number;
+  account: Account;
+  signal: AbortSignal;
+  active: () => boolean;
+  expire: () => void;
+};
+
+export function createSession(publish: (state: LabState, workspace?: WorkspaceSession) => void, changed: () => void, api = authApi()) {
   let state: LabState = { view: 'checking' };
   // Clipboard feedback and expiry checks share the current session revision.
   let revision = 0;
   let refreshing = -1;
+  let expiry = -1;
   let locked = false;
   let postingLogout = false;
   let postingCredentials = false;
   let postingInvite = false;
+  // Keep the editor mounted but hidden across ordinary /me checks. Explicit
+  // cookie changes end its lifetime even if the next email is identical.
+  let workspace: WorkspaceSession | undefined;
+  let lifetime: AbortController | undefined;
+  function discard() {
+    lifetime?.abort();
+    lifetime = undefined;
+    workspace = undefined;
+  }
+  function bind(account: Account) {
+    if (workspace?.account.email === account.email && workspace.account.role === account.role) return;
+    discard();
+    lifetime = new AbortController();
+    const { signal } = lifetime;
+    workspace = {
+      key: revision, account, signal,
+      active: () => !signal.aborted && state.view === 'account' && expiry !== revision,
+      expire() {
+        if (signal.aborted) return;
+        revision++;
+        show({ view: 'login', notice: 'expired' });
+      },
+    };
+  }
+
   function show(next: LabState) {
+    if (next.view === 'account') bind(next.account);
+    else if (next.view === 'login' || next.view === 'accept' || next.busy === 'logout') discard();
     // A cross-tab reset replaces the form, but cannot cancel its POST.
     state = postingCredentials && (next.view === 'login' || next.view === 'accept')
       ? { ...next, busy: 'submit' } : next;
-    publish(state);
+    publish(expiry === revision && state.view === 'account' ? { view: 'checking' } : state, workspace);
   }
 
   function showAccount(account: Account) {
@@ -77,6 +113,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     // from another tab must always supersede the in-flight check.
     if (!reset && (refreshing === revision || state.busy === 'submit')) return;
     locked = false;
+    if (reset) discard();
     const previous = reset ? undefined : state;
     const id = ++revision;
     refreshing = id;
@@ -210,6 +247,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   }
 
   function lock() {
+    discard();
     locked = true;
     if (state.error === 'logoutFailed') return cancelRecovery();
     revision++;
@@ -218,7 +256,13 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
 
   // Clipboard permission can remain pending indefinitely. Keep checking until sign-out.
   async function checkExpiry() {
-    if (state.view === 'account' && state.busy !== 'invite') await verify(revision, state);
+    if (state.view !== 'account' || state.busy === 'invite' || expiry === revision) return;
+    // Hide the view without replacing the snapshot used by a pending copy.
+    const id = expiry = revision;
+    publish({ view: 'checking' }, workspace);
+    const same = await verify(id, state);
+    if (expiry === id) expiry = -1;
+    if (same && revision === id) publish(state, workspace);
   }
 
   return { refresh, retry, switchForm, submit, logout, invite, copy, clear, lock, checkExpiry };
