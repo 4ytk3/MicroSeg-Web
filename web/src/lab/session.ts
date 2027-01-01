@@ -21,6 +21,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   let revision = 0;
   let refreshing = -1;
   let locked = false;
+  let postingLogout = false;
   let postingCredentials = false;
   let postingInvite = false;
   function show(next: LabState) {
@@ -58,9 +59,21 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   }
 
   async function refresh(reset = false) {
+    // A read before logout settles could expose the old cookie's account.
+    // Invalidate the snapshot now and let cookieChanged recheck on success.
+    if (postingLogout) {
+      locked = false;
+      if (reset) revision++;
+      return;
+    }
+    // Keep a failed logout visible on restoration or a late cookie change.
+    if (state.error === 'logoutFailed' && (locked || reset)) {
+      locked = false;
+      return;
+    }
     // Focus, visibilitychange and pageshow often arrive together. A message
     // from another tab must always supersede the in-flight check.
-    if (!reset && (refreshing === revision || state.busy === 'submit' || state.busy === 'logout')) return;
+    if (!reset && (refreshing === revision || state.busy === 'submit')) return;
     locked = false;
     const previous = reset ? undefined : state;
     const id = ++revision;
@@ -106,15 +119,19 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   async function logout() {
     if (state.view !== 'account') return;
     const id = ++revision;
+    postingLogout = true;
     show({ view: 'checking', busy: 'logout' });
     try {
       await api.logout();
     } catch (error) {
       if (!denied(error)) {
-        if (revision === id) show({ view: 'unavailable', error: 'logoutFailed' });
+        show({ view: 'unavailable', error: 'logoutFailed' });
         return;
       }
+    } finally {
+      postingLogout = false;
     }
+    if (locked) show({ view: 'checking' });
     await cookieChanged(id, 'logout');
   }
 
@@ -178,7 +195,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   function lock() {
     locked = true;
     revision++;
-    show({ view: 'checking' });
+    if (!postingLogout && state.error !== 'logoutFailed') show({ view: 'checking' });
   }
 
   // Clipboard permission can remain pending indefinitely. Keep checking until sign-out.

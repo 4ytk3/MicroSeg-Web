@@ -13,14 +13,14 @@ const me = (account = admin) => Response.json(account);
 
 function setup(...responses) {
   const calls = [];
+  const states = [];
   let broadcasts = 0;
-  let state;
   const api = authApi(async path => {
     calls.push(path.slice('/api/auth/'.length));
     return responses.shift();
   });
-  const session = createSession(next => { state = next; }, () => broadcasts++, api);
-  return { session, calls, get state() { return state; }, get broadcasts() { return broadcasts; } };
+  const session = createSession(next => states.push(next), () => broadcasts++, api);
+  return { session, calls, states, get state() { return states.at(-1); }, get broadcasts() { return broadcasts; } };
 }
 
 test('restore, accept once, return to login, verify login and sign out', async () => {
@@ -125,6 +125,115 @@ test('logout immediately hides secrets, stale clipboard completion cannot restor
   await copying;
   assert.equal(run.state.view, 'unavailable');
   assert.equal(run.state.account, undefined);
+});
+
+for (const event of ['cross-tab reset', 'pageshow']) {
+  test(`pending logout prevents a second POST after ${event} and repeated resets`, async () => {
+    const pending = Promise.withResolvers();
+    const run = setup(me(), pending.promise, me(other), ok(), me());
+    const s = run.session;
+    await s.refresh();
+    const start = run.states.length;
+    const leaving = s.logout();
+    if (event === 'pageshow') s.lock();
+    await s.refresh(event === 'cross-tab reset');
+    await s.logout();
+    await s.refresh(true);
+    await s.refresh(true);
+    await s.checkExpiry();
+    assert.equal(run.calls.filter(path => path === 'logout').length, 1);
+    for (const state of run.states.slice(start)) {
+      assert.deepEqual(state, { view: 'checking', busy: 'logout' });
+    }
+    assert.deepEqual(run.calls, ['me', 'logout']);
+    pending.resolve(ok());
+    await leaving;
+    assert.deepEqual(run.calls, ['me', 'logout', 'me']);
+    assert.deepEqual(run.state, { view: 'account', account: other });
+    assert.equal(run.broadcasts, 1);
+  });
+}
+
+test('pending logout blocks login and invitation acceptance until the cookie settles', async () => {
+  for (const accept of [false, true]) {
+    const pending = Promise.withResolvers();
+    const run = setup(me(), pending.promise, denied(), ok(), me(member));
+    const s = run.session;
+    await s.refresh();
+    const leaving = s.logout();
+    await s.refresh(true);
+    if (accept) s.switchForm();
+    await s.submit(member.email, 'synthetic password', code);
+    assert.deepEqual(run.calls, ['me', 'logout']);
+    pending.resolve(ok());
+    await leaving;
+    assert.deepEqual(run.state, { view: 'login' });
+    await s.submit(member.email, 'synthetic password');
+    assert.deepEqual(run.state, { view: 'account', account: member });
+  }
+});
+
+test('pending logout failure stays visible after restoration and stale expiry replies', async () => {
+  for (const restoreFirst of [true, false]) {
+    const expiry = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const run = setup(me(), expiry.promise, pending.promise, me());
+    const s = run.session;
+    await s.refresh();
+    const checking = s.checkExpiry();
+    const leaving = s.logout();
+    s.lock();
+    if (restoreFirst) await s.refresh();
+    pending.resolve(denied(503));
+    await leaving;
+    if (!restoreFirst) await s.refresh();
+    expiry.resolve(me(other));
+    await checking;
+    assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
+    assert.deepEqual(run.calls, ['me', 'me', 'logout']);
+    assert.equal(run.broadcasts, 0);
+    await s.refresh();
+    assert.deepEqual(run.state, { view: 'account', account: admin });
+  }
+});
+
+test('pending logout failure cannot be cleared by an earlier login response', async () => {
+  const login = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const run = setup(denied(), login.promise, me(other), pending.promise, me(member));
+  const s = run.session;
+  await s.refresh();
+  const signingIn = s.submit(member.email, 'synthetic password');
+  await s.refresh(true);
+  const leaving = s.logout();
+  await s.refresh(true);
+  pending.resolve(denied(503));
+  await leaving;
+  login.resolve(ok());
+  await signingIn;
+  assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
+  assert.deepEqual(run.calls, ['me', 'login', 'me', 'logout']);
+  await s.refresh();
+  assert.deepEqual(run.state, { view: 'account', account: member });
+});
+
+test('pending logout success waits for pageshow and respects a newer account check', async () => {
+  const pending = Promise.withResolvers();
+  const stale = Promise.withResolvers();
+  const run = setup(me(), pending.promise, stale.promise, me(member));
+  const s = run.session;
+  await s.refresh();
+  const leaving = s.logout();
+  s.lock();
+  pending.resolve(ok());
+  await leaving;
+  assert.equal(run.state.view, 'checking');
+  assert.deepEqual(run.calls, ['me', 'logout']);
+  const restoring = s.refresh();
+  await s.refresh(true);
+  stale.resolve(denied());
+  await restoring;
+  assert.deepEqual(run.state, { view: 'account', account: member });
 });
 
 test('focus and pageshow share a check and hide old account data until it completes', async () => {
