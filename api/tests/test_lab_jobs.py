@@ -147,6 +147,36 @@ class JobTests(unittest.TestCase):
             self.assertEqual(self.submit(), cancelled)
             self.assertEqual(self.submit("over").status, "queued")
 
+    def race_repeatable_read_submits(self, keys):
+        dsn = psycopg.conninfo.make_conninfo(
+            DSN, options=r"-c default_transaction_isolation=repeatable\ read"
+        )
+        service = jobs.JobService(dsn, namespace=self.namespace)
+        principal = jobs._principal
+        authenticated = Barrier(2, timeout=10)
+
+        def authenticate(execute, session):
+            owner = principal(execute, session)
+            # Both authentication queries must finish before either admission lock.
+            authenticated.wait()
+            return owner
+
+        with patch.object(jobs, "_principal", authenticate):
+            return self.race(lambda i: service.submit(self.session, keys[i], IMAGE, PROMPT))
+
+    def test_repeatable_read_last_slot(self):
+        for i in range(jobs.MAX_ACTIVE - 1):
+            self.submit(f"queued-{i}")
+        results = self.race_repeatable_read_submits(("last-a", "last-b"))
+        self.assertEqual(len(self.jobs.history(self.session)), jobs.MAX_ACTIVE)
+        self.assertEqual(results.count(None), 1)
+
+    def test_repeatable_read_identical_submissions(self):
+        first, second = self.race_repeatable_read_submits(("same", "same"))
+        self.assertIsNotNone(first)
+        self.assertEqual(first, second)
+        self.assertEqual(self.jobs.history(self.session), [first])
+
     def test_payload_bounds_and_no_paths(self):
         for key in ("", " ", "x" * 129, None):
             with self.assertRaises(jobs.JobError):

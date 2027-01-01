@@ -115,12 +115,15 @@ class JobService:
         self._namespace = namespace
 
     @contextmanager
-    def _owner(self, session):
+    def _owner(self, session, *, admission=False):
         with _jobs(self._dsn, self._namespace) as (execute, table):
+            if admission:
+                # Reads after the admission lock must see commits made since authentication.
+                execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             yield execute, table, _principal(execute, session).user_id
 
     def submit(self, session: str, key: str, image: bytes, prompt: dict) -> Job:
-        with self._owner(session) as (execute, table, owner):
+        with self._owner(session, admission=True) as (execute, table, owner):
             if (type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                     or type(image) is not bytes or not 1 <= len(image) <= MAX_IMAGE_BYTES):
                 raise JobError()
