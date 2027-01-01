@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { authApi } from '../src/lab/api.ts';
+import { createSession } from '../src/lab/session.ts';
+
+const admin = { email: 'admin@example.test', role: 'admin' };
+const member = { email: 'member@example.test', role: 'user' };
+const other = { email: 'other@example.test', role: 'admin' };
+const code = 'a'.repeat(43);
+const denied = (status = 401) => new Response(null, { status });
+const ok = () => new Response(null, { status: 204 });
+const me = (account = admin) => Response.json(account);
+
+function setup(...responses) {
+  const calls = [];
+  let broadcasts = 0;
+  let state;
+  const api = authApi(async path => {
+    calls.push(path.slice('/api/auth/'.length));
+    return responses.shift();
+  });
+  const session = createSession(next => { state = next; }, () => broadcasts++, api);
+  return { session, calls, get state() { return state; }, get broadcasts() { return broadcasts; } };
+}
+
+test('restore, accept once, return to login, verify login and sign out', async () => {
+  const run = setup(denied(), ok(), ok(), me(member), ok());
+  const s = run.session;
+  await s.refresh();
+  assert.equal(run.state.view, 'login');
+  s.switchForm();
+  assert.equal(run.state.view, 'accept');
+  const submit = () => s.submit(member.email, 'synthetic password', code);
+  await Promise.all([submit(), submit()]);
+  assert.deepEqual(run.state, { view: 'login', notice: 'accepted' });
+  await Promise.all([submit(), submit()]);
+  assert.deepEqual(run.state, { view: 'account', account: member });
+  await s.invite(other.email);
+  await Promise.all([s.logout(), s.logout()]);
+  assert.equal(run.state.view, 'login');
+  assert.deepEqual(run.calls, ['me', 'invitations/accept', 'login', 'me', 'logout']);
+  assert.equal(run.broadcasts, 2);
+});
+
+test('session failure requires explicit retry and failed login never grants access', async () => {
+  const run = setup(denied(503), denied(), denied(), ok(), denied());
+  await run.session.refresh();
+  assert.equal(run.state.view, 'unavailable');
+  assert.equal(run.calls.length, 1);
+  await run.session.refresh();
+  await run.session.submit(member.email, 'synthetic');
+  assert.deepEqual(run.state, { view: 'login', error: 'loginFailed' });
+  await run.session.submit(member.email, 'synthetic');
+  assert.equal(run.state.view, 'login');
+  assert.ok(run.state.error);
+});
+
+test('admin rechecks before and after issuing, clipboard failure allows manual copy and clear', async () => {
+  const run = setup(me(), me(), Response.json({ code }), me(), me());
+  const s = run.session;
+  await s.refresh();
+  await Promise.all([s.invite(member.email), s.invite(member.email)]);
+  assert.deepEqual(run.state.invitation, { email: member.email, code });
+  await s.copy(async () => { throw new Error('clipboard unavailable'); });
+  assert.equal(run.state.error, 'copyFailed');
+  s.clear();
+  assert.deepEqual(run.state, { view: 'account', account: admin });
+  assert.deepEqual(run.calls, ['me', 'me', 'invitations', 'me', 'me']);
+});
+
+test('changed account blocks stale issue, reveal or copy, including another administrator', async () => {
+  for (const responses of [
+    [me(other)], [me(), Response.json({ code }), me(other)],
+    [me(), Response.json({ code }), me(), me(other)],
+  ]) {
+    const run = setup(me(), ...responses);
+    await run.session.refresh();
+    await run.session.invite(member.email);
+    let copied = false;
+    await run.session.copy(async () => { copied = true; });
+    assert.equal(copied, false);
+    assert.deepEqual(run.state, { view: 'account', account: other });
+    assert.equal(run.calls.length, responses.length + 1);
+  }
+});
+
+test('expired or downgraded sessions lose admin state on invitation denial', async () => {
+  for (const responses of [[denied()], [denied(403), denied()], [denied(403), me(member)]]) {
+    const run = setup(me(), me(), ...responses);
+    await run.session.refresh();
+    await run.session.invite(member.email);
+    assert.equal(run.state.account?.role === 'admin', false);
+    assert.equal(run.state.invitation, undefined);
+    assert.ok(['login', 'account'].includes(run.state.view));
+  }
+});
+
+test('a cross-tab reset invalidates pending responses, even for the same email', async () => {
+  const late = Promise.withResolvers();
+  const run = setup(me(), me(), late.promise, me());
+  await run.session.refresh();
+  const issuing = run.session.invite(member.email);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run.calls.at(-1), 'invitations');
+  const checking = run.session.refresh(true);
+  assert.equal(run.state.account, undefined);
+  await checking;
+  late.resolve(Response.json({ code }));
+  await issuing;
+  assert.deepEqual(run.state, { view: 'account', account: admin });
+  assert.equal(run.calls.length, 4);
+});
+
+test('logout immediately hides secrets, stale clipboard completion cannot restore them', async () => {
+  const late = Promise.withResolvers();
+  const run = setup(me(), me(), Response.json({ code }), me(), me(), denied(503));
+  await run.session.refresh();
+  await run.session.invite(member.email);
+  const copying = run.session.copy(() => late.promise);
+  await new Promise(resolve => setImmediate(resolve));
+  const leaving = run.session.logout();
+  assert.equal(run.state.invitation, undefined);
+  await leaving;
+  late.reject(new Error('clipboard unavailable'));
+  await copying;
+  assert.equal(run.state.view, 'unavailable');
+  assert.equal(run.state.account, undefined);
+});
+
+test('focus and pageshow share a check and hide old account data until it completes', async () => {
+  const next = Promise.withResolvers();
+  const run = setup(me(), me(), Response.json({ code }), me(), next.promise);
+  await run.session.refresh();
+  await run.session.invite(member.email);
+  const check = run.session.refresh();
+  assert.deepEqual(run.state, { view: 'checking' });
+  const focus = run.session.refresh();
+  next.resolve(me(other));
+  await Promise.all([focus, check]);
+  assert.equal(run.calls.length, 5);
+  assert.deepEqual(run.state, { view: 'account', account: other });
+});
+
+test('a late login cannot reopen a page locked for the back-forward cache', async () => {
+  const late = Promise.withResolvers();
+  const run = setup(denied(), late.promise, me());
+  await run.session.refresh();
+  const login = run.session.submit(admin.email, 'synthetic');
+  run.session.lock();
+  late.resolve(ok());
+  await login;
+  assert.deepEqual(run.state, { view: 'checking' });
+  assert.deepEqual(run.calls, ['me', 'login']);
+});
+
+test('idle expiry removes a visible code and stops further background checks', async () => {
+  const run = setup(me(), me(), Response.json({ code }), me(), denied());
+  await run.session.refresh();
+  await run.session.invite(member.email);
+  await run.session.checkExpiry();
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired' });
+  await run.session.checkExpiry();
+  assert.equal(run.calls.length, 5);
+});
+
+test('copy is single-use in the UI and writes only the code', async () => {
+  const run = setup(me(), me(), Response.json({ code }), me(), me());
+  await run.session.refresh();
+  await run.session.invite(member.email);
+  const writes = [];
+  const copy = () => run.session.copy(async value => writes.push(value));
+  await Promise.all([copy(), copy()]);
+  assert.deepEqual(writes, [code]);
+  assert.deepEqual(run.state, { view: 'account', account: admin, notice: 'copied' });
+});
+
+test('focus during invitation submission supersedes stale results', async () => {
+  const late = Promise.withResolvers();
+  const run = setup(me(), me(), late.promise, denied());
+  await run.session.refresh();
+  const issuing = run.session.invite(member.email);
+  await new Promise(resolve => setImmediate(resolve));
+  await run.session.refresh();
+  const before = run.state.view;
+  late.resolve(Response.json({ code }));
+  await issuing;
+  assert.equal(before, 'login');
+  assert.equal(run.state.invitation, undefined);
+});
+
+test('a late cookie change rechecks the active tab instead of keeping a superseded account', async () => {
+  const late = Promise.withResolvers();
+  const run = setup(denied(), late.promise, me(other), me(member));
+  await run.session.refresh();
+  const login = run.session.submit(member.email, 'synthetic');
+  await run.session.refresh(true);
+  assert.deepEqual(run.state.account, other);
+  late.resolve(ok());
+  await login;
+  assert.deepEqual(run.state, { view: 'account', account: member });
+});
