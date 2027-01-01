@@ -1,26 +1,79 @@
 import argparse
+import re
 import secrets
 import socket
 import sys
+from typing import TYPE_CHECKING
 
-import uvicorn
-
-from core.inference import LocalAdapter, LoRA, ModelIdentity, ModelSelection, ModelUnavailableError
-from core.sam_local import SamLocalAdapter
-from core.sam2_local import Sam21LocalAdapter
-
-from .preview import create_app
+if TYPE_CHECKING:
+    from core.inference import LocalAdapter
 
 
-def configured_adapters(argv: list[str] | None = None) -> dict[str, LocalAdapter]:
-    parser = argparse.ArgumentParser(description="Run the local image API.")
+def parse_server_origin(value: str) -> str:
+    """Accept only an already canonical HTTPS origin, without URL normalization."""
+    match = re.fullmatch(r"https://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?", value)
+    if not match:
+        raise ValueError("invalid HTTPS origin")
+
+    host, port = match.groups()
+    labels = host.split(".")
+    if (
+        len(labels) < 2
+        or not re.fullmatch(r"[a-z]{2,63}", labels[-1])
+        or labels[-1] == "localhost"
+        or any(
+            not 1 <= len(label) <= 63 or label.startswith(("-", "xn--")) or label.endswith("-")
+            for label in labels
+        )
+        or (port is not None and (port == "443" or int(port) > 65535))
+    ):
+        raise ValueError("invalid HTTPS origin")
+    return value
+
+
+def parse_local_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Return only a local launch configuration. Server mode cannot serve yet."""
+    parser = argparse.ArgumentParser(description="Run the image API.", allow_abbrev=False)
+    # Collect every occurrence so a later --mode local cannot override server.
+    parser.add_argument(
+        "--mode", choices=("local", "server"), action="append", default=[],
+        help="default: local. Server startup is disabled.",
+    )
+    parser.add_argument(
+        "--server-origin", action="append", default=[], metavar="ORIGIN",
+        help="fixed HTTPS origin for server mode only",
+    )
     parser.add_argument("--sam", nargs=3, metavar=("DIR", "VERSION", "CHECKPOINT"))
     parser.add_argument("--sam-lora", nargs=2, metavar=("DIR", "CHECKPOINT"))
     parser.add_argument("--sam21", nargs=2, metavar=("DIR", "CHECKPOINT"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args(argv)
+    if len(args.mode) > 1:
+        parser.error("--mode may only be specified once")
+    if len(args.server_origin) > 1:
+        parser.error("--server-origin may only be specified once")
+    args.mode = args.mode[0] if args.mode else "local"
+    args.server_origin = args.server_origin[0] if args.server_origin else None
+    if args.mode != "local":
+        if args.server_origin is None:
+            parser.error("--mode server requires --server-origin")
+        try:
+            parse_server_origin(args.server_origin)
+        except ValueError as exc:
+            parser.error(str(exc))
+        parser.error("server mode unavailable: authentication and private storage are not implemented")
+
+    if args.server_origin is not None:
+        parser.error("--server-origin requires --mode server")
     if args.sam_lora and not args.sam:
         parser.error("--sam-lora requires --sam")
+    return args
+
+
+def configured_adapters(args: argparse.Namespace) -> dict[str, "LocalAdapter"]:
+    from core.inference import LoRA, ModelIdentity, ModelSelection, ModelUnavailableError
+    from core.sam_local import SamLocalAdapter
+    from core.sam2_local import Sam21LocalAdapter
 
     adapters: dict[str, LocalAdapter] = {}
     if args.sam:
@@ -47,8 +100,14 @@ def configured_adapters(argv: list[str] | None = None) -> dict[str, LocalAdapter
     return adapters
 
 
-def main() -> None:
-    adapters = configured_adapters()
+def main(argv: list[str] | None = None) -> None:
+    args = parse_local_args(argv)
+
+    import uvicorn
+
+    from .preview import create_app
+
+    adapters = configured_adapters(args)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         host, port = listener.getsockname()

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from api.__main__ import configured_adapters, parse_local_args
 from core.inference import ModelIdentity, ModelSelection
 from core.mask_wire import decode_mask
 from test_preview import ROOT, Server, encoded
@@ -184,20 +185,18 @@ class ModelConfigurationTests(unittest.TestCase):
         self.assertEqual(response[0], 503, response[2])
 
     def test_operator_options_select_local_adapters_and_optional_lora(self):
-        from api.__main__ import configured_adapters
-
         with (
-            patch("api.__main__.SamLocalAdapter") as sam,
-            patch("api.__main__.Sam21LocalAdapter") as sam21,
+            patch("core.sam_local.SamLocalAdapter") as sam,
+            patch("core.sam2_local.Sam21LocalAdapter") as sam21,
         ):
-            self.assertEqual(configured_adapters([]), {})
+            self.assertEqual(configured_adapters(parse_local_args([])), {})
             sam.assert_not_called()
             sam21.assert_not_called()
-            models = configured_adapters([
+            models = configured_adapters(parse_local_args([
                 "--sam", "/bundle/base", "revision-1", "base",
                 "--sam-lora", "/bundle/lora", "lora",
                 "--sam21", "/bundle/sam21", "tiny",
-            ])
+            ]))
             self.assertEqual(models, {"sam": sam.return_value, "sam2.1": sam21.return_value})
             selection = sam.call_args.args[0]
             self.assertEqual(selection.base, ModelIdentity("SAM", "revision-1", "base"))
@@ -211,34 +210,33 @@ class ModelConfigurationTests(unittest.TestCase):
             )
 
     def test_cuda_option_selects_both_models_and_rejects_unknown_device(self):
-        from api.__main__ import configured_adapters
-
         with (
-            patch("api.__main__.SamLocalAdapter") as sam,
-            patch("api.__main__.Sam21LocalAdapter") as sam21,
+            patch("core.sam_local.SamLocalAdapter") as sam,
+            patch("core.sam2_local.Sam21LocalAdapter") as sam21,
             patch("sys.stderr", new_callable=StringIO),
         ):
-            models = configured_adapters([
+            models = configured_adapters(parse_local_args([
                 "--device", "cuda", "--sam", "/bundle/base", "revision-1", "base",
                 "--sam21", "/bundle/sam21", "tiny",
-            ])
+            ]))
             self.assertEqual(models, {"sam": sam.return_value, "sam2.1": sam21.return_value})
             self.assertEqual(sam.call_args.kwargs["device"], "cuda")
             self.assertEqual(sam21.call_args.kwargs["device"], "cuda")
             with self.assertRaises(SystemExit) as error:
-                configured_adapters(["--device", "gpu"])
+                parse_local_args(["--device", "gpu"])
             self.assertEqual(error.exception.code, 2)
 
     def test_cuda_load_failures_keep_manual_preview(self):
         code = """
 from api import __main__ as launcher
+from core import sam_local, sam2_local
 from core.inference import ModelUnavailableError
 
 def unavailable(*args, device, **kwargs):
     assert device == "cuda"
     raise ModelUnavailableError("synthetic CUDA failure")
 
-launcher.SamLocalAdapter = launcher.Sam21LocalAdapter = unavailable
+sam_local.SamLocalAdapter = sam2_local.Sam21LocalAdapter = unavailable
 launcher.main()
 """
         server = Server(ROOT, command=[
@@ -252,17 +250,16 @@ launcher.main()
             self.assertEqual(response[0], 503, response[2])
 
     def test_unavailable_bundle_leaves_other_model_enabled(self):
-        from api.__main__ import configured_adapters
         from core.inference import ModelUnavailableError
 
         with (
-            patch("api.__main__.SamLocalAdapter", side_effect=ModelUnavailableError("private detail")) as sam,
-            patch("api.__main__.Sam21LocalAdapter") as sam21,
+            patch("core.sam_local.SamLocalAdapter", side_effect=ModelUnavailableError("private detail")) as sam,
+            patch("core.sam2_local.Sam21LocalAdapter") as sam21,
             patch("sys.stderr", new_callable=StringIO) as stderr,
         ):
-            models = configured_adapters([
+            models = configured_adapters(parse_local_args([
                 "--sam", "/bundle/base", "revision-1", "base", "--sam21", "/bundle/sam21", "tiny",
-            ])
+            ]))
             sam.assert_called_once_with(
                 ModelSelection(ModelIdentity("SAM", "revision-1", "base")),
                 base_dir="/bundle/base", device="cpu",
