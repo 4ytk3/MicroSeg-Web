@@ -28,13 +28,14 @@ python3.12 -B -S -m unittest discover -s api/tests -p test_cli.py -v
 
 ## 研究室版の認証を単独で検証する
 
-`api.lab` は PostgreSQL を使う Python ライブラリです。起動処理からは呼び出されず、HTTP の待ち受けやメール送信は行いません。Cookie、CSRF 対策、TLS、UI は対象外です。
+`api.lab` は PostgreSQL を使う認証ライブラリと、同一オリジン向けの FastAPI アプリを提供します。起動処理からは呼び出されず、HTTP の待ち受け、TLS 終端、メール送信、UI の提供は行いません。
 
 Python 3.12 と `lab` 追加依存（argon2-cffi、psycopg 3）を用意し、合成データ専用の使い捨て PostgreSQL を使います。リポジトリのルートで、テスト用 Unix ソケットを指定して実行します。
 
 ```sh
 export MICROSEG_TEST_DSN='host=/pg dbname=synthetic user=lab'
 python -B -m unittest discover -s api/tests -p test_lab_identity.py -v
+python -B -m unittest discover -s api/tests -p test_lab_http.py -v
 ```
 
 テストは接続先の指定や追加依存がなければスキップします。各テストは `public` に固有の接頭辞でテーブルを作成し、自分で作成したテーブルだけを削除します。スキーマ作成権限は不要です。
@@ -78,6 +79,25 @@ identity.logout(session)
 - 新しいパスワードは12〜1,024文字で、空白だけの値は拒否します。保存するのは Argon2id のハッシュです。招待とセッションのトークンには各32バイトの乱数を使い、DB には SHA-256 ダイジェストだけを保存します。
 - セッションは発行から8時間で失効します。権限は操作時に DB から読みます。ログアウトすると対象のセッションだけが直ちに無効になります。
 - ログインは最初の失敗から15分間に5回失敗すると、その期間が終わるまで同じアカウントへの試行を拒否します。成功時は回数をリセットします。未登録アドレスのカウンターは登録済みのものと分離し、最大1,024枠で共有します。認証・認可の拒否は共通の `IdentityError` で通知します。
+
+### ブラウザー向け認証 HTTP API
+
+`api.lab.http.create_app(origin, identity)` に、上記の `--server-origin` と同じ書式の HTTPS オリジンと、初期設定済みの DB を使う `IdentityService` を渡します。返り値は認証専用の ASGI アプリです。HTTP テストでは同一プロセス内で直接呼び出します。ローカル版の画像 API、ユーザーデータの配信、CORS、API ドキュメント、デバッグ表示、末尾スラッシュのリダイレクトはありません。
+
+全操作で ASGI のスキームは `https`、`Host` は設定したホスト名とポートに完全一致する必要があります。たとえば `https://lab.example.org:8443` なら `Host` は `lab.example.org:8443` です。転送ヘッダーで補正しません。CSRF 対策として、ログインを含むすべての POST で設定値と完全一致する `Origin` が必須です。GET でも `Origin` があれば照合します。
+
+| 操作 | 本文のキー | 成功時の応答 |
+| --- | --- | --- |
+| `POST /api/auth/login` | `email`, `password` | 204、セッション Cookie を発行 |
+| `GET /api/auth/me` | 本文なし | 200、現在の本人の `email` と `role` |
+| `POST /api/auth/invitations` | `email` | 管理者のみ 200、配布用の招待コードを `code` に返す |
+| `POST /api/auth/invitations/accept` | `code`, `email`, `password` | 204、一般利用者を作成。ログインは別途必要 |
+| `POST /api/auth/logout` | 空のオブジェクト `{}` | 204、送信したセッションだけを失効させて Cookie を削除 |
+
+- POST の `Content-Type` は `application/json` に限ります。本文は UTF-8 の JSON オブジェクトで、表のキーだけを各1回、値はすべて文字列で指定します。受信中も16 KiB の上限を適用します。`Content-Length` を送る場合は実際のバイト数と一致させ、`Transfer-Encoding` と併用しないでください。
+- クエリ、`Authorization`、`Content-Encoding`、重複した `Host`・`Origin`・`Cookie`・本文形式や長さのヘッダー、同名の Cookie は拒否します。パスワードと招待コードはリクエスト本文だけに入れます。秘密情報を URL やログに残さないでください。
+- セッションは `__Host-microseg` Cookie だけで受け渡します。`Secure`、`HttpOnly`、`SameSite=Strict`、`Path=/` を指定し、`Domain` は指定しません。本人確認と招待権限の判定には毎回 DB のセッションと現在の権限を使います。ログアウトは期限切れや Cookie がない場合も削除用の Cookie を返します。
+- 全応答に `Cache-Control: no-store` を付けます。エラー本文は一律 `{"detail":"Request denied"}` です。不正な入力は 400、認証の失敗は 401、オリジン検証や招待操作の拒否は 403、本文の上限超過は 413、非対応のメディア型は 415 を返します。DB 操作と Argon2 はワーカースレッドで実行し、アプリごとに同時2件までとします。上限到達時は 429、認証サービスの障害時は 503 を返します。
 
 ## ローカル環境の準備と起動
 
