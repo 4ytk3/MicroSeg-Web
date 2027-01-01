@@ -77,7 +77,7 @@ export function LabView({ state, session, language, setLanguage, children }: Vie
       </p>
       <p role="alert">{state.error && t[state.error]}</p>
       {state.view === 'unavailable' &&
-        <button className="primary" type="button" onClick={() => session.refresh()}>{t.retry}</button>}
+        <button className="primary" type="button" onClick={session.retry}>{t.retry}</button>}
       {(state.view === 'login' || state.view === 'accept') &&
         <Credentials key={state.view} accept={state.view === 'accept'} busy={!!state.busy} t={t} session={session} />}
       {state.view === 'account' &&

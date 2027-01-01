@@ -14,10 +14,24 @@ const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
 });
 const components = {};
 compileFunction(outputText, ['require', 'exports'])(createRequire(file), components);
-function render(state, language = 'ja') {
+function render(state, language = 'ja', session = {}) {
   return renderToStaticMarkup(createElement(components.LabView,
-    { state, language, session: {} }, () => 'private content'));
+    { state, language, session }, () => 'private content'));
 }
+
+test('logout recovery button invokes only the explicit retry action', ({ mock }) => {
+  // Static HTML omits event handlers. Capture the actual button props during render.
+  const jsx = mock.method(createRequire(file)('react/jsx-runtime'), 'jsx');
+  const session = { retry: mock.fn(), refresh: mock.fn() };
+  const html = render({ view: 'unavailable', error: 'logoutFailed' }, 'en', session);
+  assert.match(html, /Unable to confirm sign-out/);
+  assert.doesNotMatch(html, /private content|<form/);
+  const button = jsx.mock.calls.find(({ arguments: [tag, props] }) =>
+    tag === 'button' && props.children === 'Try again');
+  button.arguments[1].onClick();
+  assert.equal(session.refresh.mock.callCount(), 0);
+  assert.equal(session.retry.mock.callCount(), 1);
+});
 
 test('lab entry has no native submission fallback or credential-bearing URL', () => {
   const page = readFileSync(new URL('../lab.html', import.meta.url), 'utf8');

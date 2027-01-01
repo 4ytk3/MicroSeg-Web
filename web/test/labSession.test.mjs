@@ -47,7 +47,7 @@ test('session failure requires explicit retry and failed login never grants acce
   await run.session.refresh();
   assert.equal(run.state.view, 'unavailable');
   assert.equal(run.calls.length, 1);
-  await run.session.refresh();
+  await run.session.retry();
   await run.session.submit(member.email, 'synthetic');
   assert.deepEqual(run.state, { view: 'login', error: 'loginFailed' });
   await run.session.submit(member.email, 'synthetic');
@@ -189,10 +189,13 @@ test('pending logout failure stays visible after restoration and stale expiry re
     if (!restoreFirst) await s.refresh();
     expiry.resolve(me(other));
     await checking;
+    await s.refresh(); // focus after pageshow
+    assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
+    await s.refresh(); // visibilitychange
     assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
     assert.deepEqual(run.calls, ['me', 'me', 'logout']);
     assert.equal(run.broadcasts, 0);
-    await s.refresh();
+    await s.retry();
     assert.deepEqual(run.state, { view: 'account', account: admin });
   }
 });
@@ -211,10 +214,68 @@ test('pending logout failure cannot be cleared by an earlier login response', as
   await leaving;
   login.resolve(ok());
   await signingIn;
+  await s.refresh();
   assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
   assert.deepEqual(run.calls, ['me', 'login', 'me', 'logout']);
-  await s.refresh();
+  await s.retry();
   assert.deepEqual(run.state, { view: 'account', account: member });
+});
+
+async function repeatLifecycle(run) {
+  const s = run.session;
+  const start = run.states.length;
+  const calls = run.calls.length;
+  for (let i = 0; i < 3; i++) {
+    s.lock();
+    await s.refresh();
+    await s.refresh();
+    s.clear();
+    await s.refresh(true);
+    await s.checkExpiry();
+    await s.refresh();
+  }
+  assert.equal(run.calls.length, calls);
+  assert.deepEqual(run.states.slice(start), []);
+  assert.deepEqual(run.state, { view: 'unavailable', error: 'logoutFailed' });
+}
+
+test('logout recovery requires a deliberate retry even after another 503', async () => {
+  for (const account of [null, admin, member]) {
+    const run = setup(me(), denied(503), denied(503), account ? me(account) : denied());
+    const s = run.session;
+    await s.refresh();
+    await s.logout();
+    await repeatLifecycle(run);
+    await Promise.all([s.retry(), s.retry()]);
+    await repeatLifecycle(run);
+    await s.retry();
+    assert.deepEqual(run.state, account ? { view: 'account', account } : { view: 'login' });
+    await s.retry();
+    assert.deepEqual(run.calls, ['me', 'logout', 'me', 'me']);
+    assert.equal(run.broadcasts, 0);
+  }
+});
+
+test('logout recovery ignores stale replies after a lock or broadcast during retry', async () => {
+  for (const event of ['lock', 'broadcast']) {
+    const pending = Promise.withResolvers();
+    const run = setup(me(), denied(503), pending.promise, denied());
+    const s = run.session;
+    await s.refresh();
+    await s.logout();
+    const recovery = s.retry();
+    assert.equal(run.state.view, 'checking');
+    await s.refresh();
+    await s.retry();
+    if (event === 'lock') s.lock();
+    else await s.refresh(true);
+    pending.resolve(me());
+    await recovery;
+    await repeatLifecycle(run);
+    await s.retry();
+    assert.deepEqual(run.state, { view: 'login' });
+    assert.deepEqual(run.calls, ['me', 'logout', 'me', 'me']);
+  }
 });
 
 test('pending logout success waits for pageshow and respects a newer account check', async () => {

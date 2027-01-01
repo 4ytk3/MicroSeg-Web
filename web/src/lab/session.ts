@@ -44,7 +44,8 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     } catch (error) {
       if (revision !== id) return false;
       if (previous?.view === 'account') revision++;
-      if (!denied(error)) show({ view: 'unavailable', error: 'checkFailed' });
+      if (!denied(error)) show(previous?.error === 'logoutFailed' ? previous :
+        { view: 'unavailable', error: 'checkFailed' });
       else if (previous?.view === 'login' || previous?.view === 'accept') show(previous);
       else if (previous?.view === 'account') show({ view: 'login', notice: 'expired' });
       else show({ view: 'login' });
@@ -66,9 +67,10 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
       if (reset) revision++;
       return;
     }
-    // Keep a failed logout visible on restoration or a late cookie change.
-    if (state.error === 'logoutFailed' && (locked || reset)) {
+    // Only the retry button may recover a session after an unconfirmed logout.
+    if (state.error === 'logoutFailed') {
       locked = false;
+      if (reset) cancelRecovery();
       return;
     }
     // Focus, visibilitychange and pageshow often arrive together. A message
@@ -85,6 +87,21 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
       showAccount(previous.account);
     }
     if (refreshing === id) refreshing = -1;
+  }
+
+  function cancelRecovery() {
+    if (state.view !== 'checking') return;
+    revision++;
+    show({ view: 'unavailable', error: 'logoutFailed' });
+  }
+
+  async function retry() {
+    if (locked || state.view !== 'unavailable') return;
+    if (state.error !== 'logoutFailed') return refresh();
+    const previous = state;
+    const id = ++revision;
+    show({ view: 'checking', error: 'logoutFailed' });
+    await verify(id, previous);
   }
 
   function switchForm() {
@@ -194,8 +211,9 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
 
   function lock() {
     locked = true;
+    if (state.error === 'logoutFailed') return cancelRecovery();
     revision++;
-    if (!postingLogout && state.error !== 'logoutFailed') show({ view: 'checking' });
+    if (!postingLogout) show({ view: 'checking' });
   }
 
   // Clipboard permission can remain pending indefinitely. Keep checking until sign-out.
@@ -203,6 +221,6 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     if (state.view === 'account' && state.busy !== 'invite') await verify(revision, state);
   }
 
-  return { refresh, switchForm, submit, logout, invite, copy, clear, lock, checkExpiry };
+  return { refresh, retry, switchForm, submit, logout, invite, copy, clear, lock, checkExpiry };
 }
 export type LabSession = ReturnType<typeof createSession>;
