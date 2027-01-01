@@ -35,6 +35,7 @@ export type FileFeedback = {
 type EditContext = { hidden: ReadonlySet<number>; geometryEditing?: boolean };
 
 type Props = {
+  lab?: boolean;
   id: 'A' | 'B';
   active: boolean;
   rail: HTMLDivElement | null;
@@ -112,7 +113,7 @@ export function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ lab, id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion, display, setDisplay, maskOpacity, setMaskOpacity,
   maskScoreThreshold, setMaskScoreThreshold }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -803,7 +804,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     ? t.splitCounts(splitFormat.format(splitParts[0].pixelCount), splitFormat.format(splitParts[1].pixelCount))
     : split?.first ? t.splitSecond : t.splitFirst;
   const splitError = split?.error && { seed: t.splitSeed, disconnected: t.splitDisconnected, limit: t.pairLimit }[split.error];
-  const previewWarning = image?.bitDepth === 16 ? `preview-warning-${id}` : undefined;
+  const previewWarning = !lab && image?.bitDepth === 16 ? `preview-warning-${id}` : undefined;
   const descriptions = [
     previewWarning,
     split && splitHelpId,
@@ -823,11 +824,11 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
     }}>
       <div className="pane-head">
         <h2 id={`pane-${id}`} className="sr-only">{label}</h2>
-        {compare
+        {!lab && (compare
           ? <button type="button" className="pane-identity" aria-label={label} aria-description={image?.file.name}
               aria-pressed={active}>{identification}</button>
-          : <div className="pane-identity">{identification}</div>}
-        {image && <>
+          : <div className="pane-identity">{identification}</div>)}
+        {image && !lab && <>
           <div className="pane-files" role="group" aria-label={t.session} onClick={event => event.stopPropagation()}>
             <IconButton icon="replace" label={t.replace} onClick={open} />
             <IconButton icon="save" label={t.saveSession} disabled={fileBusy} onClick={save} />
@@ -846,7 +847,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
             onClick={() => history(true)} />
           <IconButton icon="overlay" label={t.overlay} disabled={!!draft} aria-pressed={editor.overlay}
             onClick={() => changeEditor(old => ({ ...old, overlay: !old.overlay }))} />
-          <IconButton icon="suggest" label={t.suggestTools} aria-expanded={suggestionsOpen && inspectorVisible} aria-controls={`suggest-${id}`}
+          {!lab && <IconButton icon="suggest" label={t.suggestTools} aria-expanded={suggestionsOpen && inspectorVisible} aria-controls={`suggest-${id}`}
             disabled={suggestionDisabled || !!draft || !!split || !supportsMasks}
             onClick={() => {
               if (suggestionsOpen && inspectorVisible) {
@@ -856,7 +857,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                 revealInspector();
                 setSuggestionsOpen(true);
               }
-            }} />
+            }} />}
           <div className="draft-actions">{draft && <>
             <IconButton icon="commit" label={t.commit} onClick={commit} />
             <IconButton icon="cancel" label={t.cancel} onClick={cancel} />
@@ -942,7 +943,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
       </div>
       <div className="pane-foot">
         {image && <>
-          <div className="pane-info" onClick={event => event.stopPropagation()}>
+          {!lab && <div className="pane-info" onClick={event => event.stopPropagation()}>
             <IconButton icon="info" label={t.imageInfo} aria-describedby={previewWarning} popoverTarget={`image-info-${id}`} />
             {previewWarning && <span className="preview-depth" title={t.preview16} aria-hidden="true">16 → 8 bit</span>}
             <div id={`image-info-${id}`} className="control-popover" popover="auto" role="group" aria-label={t.imageInfo}>
@@ -1009,7 +1010,7 @@ export function Pane({ id, active, rail, inspector, outlineSelectionEnabled, ins
                 <span aria-hidden="true">{divider}%</span>
               </label>}
             </div>
-          </div>
+          </div>}
           <div className="view-tools">
             <IconButton icon="minus" label={t.zoomOut} onClick={() => zoom(0.8)} />
             <span className="zoom-value">{Math.round(view.zoom * 100)}%</span>

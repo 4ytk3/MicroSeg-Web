@@ -52,7 +52,7 @@ html:lang(ja) body {
 .lab .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .lab [role="alert"] { color: var(--warning); }
 .lab form, .lab .invitation { display: grid; gap: 18px; text-align: start; }
-.lab label { display: grid; gap: 6px; font-weight: 550; min-width: 0; }
+.lab label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-weight: 550; min-width: 0; }
 .lab #password-hint { margin-top: -12px; font-size: 13px; }
 .lab input, .lab button {
   min-width: 0;
@@ -80,8 +80,6 @@ html:lang(ja) body {
 .lab .primary:enabled:hover { text-decoration: none; background: var(--focus); }
 .lab button:enabled:active { box-shadow: inset 0 0 0 1px currentColor; }
 .lab :disabled { opacity: .65; cursor: wait; }
-.lab .identity { margin-bottom: 24px; }
-.lab .identity strong { font-size: 16px; }
 .lab .invitation { gap: 12px; }
 .lab textarea {
   display: block;
@@ -98,3 +96,156 @@ html:lang(ja) body {
 }
 .lab .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .lab .actions .primary { flex: 1 1 9rem; }
+
+/* The project and its controls follow the same reading order at every width. */
+.lab.signed-in {
+  align-items: start;
+  padding: 16px clamp(14px, 4vw, 40px) 48px;
+}
+.signed-in .lab-column { width: min(100%, 54rem); text-align: start; }
+.signed-in header, .lab-row, .lab-list li, .lab-editor :is(.polygon-tools, .draft-actions, .view-tools) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.signed-in header {
+  padding-bottom: 12px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+.signed-in h1 { font-size: 19px; margin: 0; }
+.signed-in header .identity { flex: 1 1 14rem; margin: 0; font-size: 13px; }
+.signed-in header button { margin: 0; font-size: 13px; padding-inline: 6px; }
+.signed-in :is(button, input) { min-height: 38px; padding-block: 6px; }
+.signed-in button { max-width: 100%; }
+.signed-in :disabled { cursor: default; opacity: .6; }
+.signed-in h2 { font-size: 18px; margin: 0; line-height: 1.4; }
+.signed-in .primary { width: auto; }
+.signed-in .section-heading { justify-content: space-between; margin-bottom: 12px; }
+.signed-in .section-heading button, .signed-in .project-link, .signed-in .object-select {
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  padding-inline: 0;
+}
+.signed-in .section-heading h2 button { color: inherit; }
+.signed-in h2 button::after { content: '⌄'; margin-inline-start: 8px; }
+.signed-in h2 button[aria-expanded=true]::after { content: '⌃'; }
+.lab-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+.lab-workspace form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0 20px;
+}
+.lab-workspace form label { flex: 1 1 15rem; }
+.lab-workspace form button { flex: 0 1 auto; }
+.lab-workspace form .primary { margin: 0; }
+.lab-workspace input[type=file] { font-size: 14px; padding: 5px; }
+.lab-workspace :is([role=status], [role=alert]):not(:empty) { margin: 10px 0; }
+.lab-list { list-style: none; padding: 0; margin: 0; }
+.lab-list li {
+  padding: 9px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+}
+.lab .project-link, .lab .object-select {
+  display: flex;
+  flex: 1 1 16rem;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  text-align: start;
+}
+.lab :is(.project-link, .object-select) span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lab .object-select[aria-pressed=true] { font-weight: 650; }
+.lab .object-select[aria-pressed=true] span { color: var(--ink); }
+.project-heading { margin: 14px 0; }
+.project-heading > div, .jobs li > div { flex: 1 1 14rem; }
+.jobs progress { accent-color: var(--accent); width: min(100%, 9rem); }
+.signed-in details { margin-top: 18px; }
+.signed-in summary { cursor: pointer; padding: 8px 0; width: fit-content; color: var(--accent); }
+.signed-in summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.signed-in .admin { max-width: 24rem; }
+.signed-in .admin :is(form, .invitation) { margin-top: 10px; }
+.signed-in .measurements { gap: 12px 24px; align-items: end; }
+.measurements label { flex: 0 1 10rem; }
+.measurements > div { flex: 1 1 12rem; }
+
+/* Pane only needs the image, vector overlay and navigation in Lab. */
+.lab-editor .viewport {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background: #101216;
+  height: clamp(210px, 48dvh, 560px);
+  border-radius: 6px;
+  touch-action: none;
+  cursor: grab;
+}
+.lab-editor .viewport:focus-visible { outline: 2px dashed #a8c8ff; outline-offset: -4px; }
+.lab-editor .viewport[data-drawing=true] { cursor: crosshair; }
+.lab-editor .viewport :is(img, .polygon-overlay, .mask-overlay, .mask-guides) {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  pointer-events: none;
+  user-select: none;
+}
+.lab-editor .preview-adjusted { position: absolute; inset: 0; pointer-events: none; }
+.lab-editor .preview-tiles { display: block; width: 100%; height: 100%; }
+.lab-editor .mask-overlay { image-rendering: pixelated; }
+.lab-editor .polygon-overlay { overflow: visible; }
+.lab-editor .polygon-overlay :is(polygon, circle, polyline) { vector-effect: non-scaling-stroke; }
+.lab-editor :is(.polygon-line, .polygon-draft) {
+  stroke: #fff4bf;
+  stroke-width: 1.5px;
+  fill: none;
+  filter: drop-shadow(0 0 1px #000);
+}
+.lab-editor [data-selected=true] .polygon-line { stroke: #97ead4; stroke-width: 2px; }
+.lab-editor [data-excluded=true] .polygon-line { stroke-dasharray: 5 3; }
+.lab-editor [data-invalid=true] .polygon-line { stroke: #ff9b83; }
+.lab-editor .polygon-hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: pointer; }
+.lab-editor .vertex { stroke: #143a31; fill: #97ead4; pointer-events: all; cursor: move; }
+.lab-editor [data-editable=false] .vertex { pointer-events: none; }
+.lab-editor .vertex:focus-visible { stroke: white; stroke-width: 3px; outline: none; }
+.lab-editor .polygon-draft circle:not(.draw-cursor) { fill: #fff4bf; stroke: #352b13; }
+.lab-editor .polygon-tools { margin-bottom: 8px; }
+.lab-editor .view-tools { justify-content: center; margin: 8px 0 16px; }
+.lab-editor .icon-button { display: inline-flex; min-width: 38px; padding: 6px; justify-content: center; align-items: center; }
+.lab-editor .icon-button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.lab-editor .icon-button svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lab-editor :is(.polygon-tools > button:first-child, .draft-actions button)::after {
+  content: attr(aria-label);
+  margin-inline: 6px;
+}
+.icon-tooltip {
+  position: fixed;
+  z-index: 2;
+  max-width: min(240px, 90vw);
+  padding: 4px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  pointer-events: none;
+}
+@media (max-width: 34rem) {
+  .signed-in header .identity { order: 1; flex-basis: 100%; }
+  .signed-in header { gap: 4px; margin-bottom: 14px; }
+  .signed-in header .language { margin-inline-start: auto; }
+  .signed-in .lab-create .primary { width: 100%; }
+  .lab-editor .polygon-tools { gap: 5px; }
+  .lab-editor .polygon-tools:has(.draft-actions:not(:empty)) > button { display: none; }
+  .lab-editor .draft-actions:not(:empty) { flex-basis: 100%; }
+}

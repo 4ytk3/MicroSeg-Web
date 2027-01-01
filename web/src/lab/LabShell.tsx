@@ -1,16 +1,41 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { Account } from './api.ts';
 import { messages, type Language } from './messages.ts';
-import { createSession, type LabSession, type LabState } from './session.ts';
+import { createSession, type LabSession, type LabState, type WorkspaceSession } from './session.ts';
 
 type Content = { children?: ReactNode | ((account: Account) => ReactNode) };
 
-export function LabShell({ children }: Content) {
+export type WorkspaceProps = {
+  scope: WorkspaceSession;
+  language: Language;
+  visible: boolean;
+  onDirty: (dirty: boolean) => void;
+};
+
+export function LabShell({ children, workspace: Workspace }: Content & { workspace?: ComponentType<WorkspaceProps> }) {
   const [language, setLanguage] = useState<Language>('ja');
-  const [state, setState] = useState<LabState>({ view: 'checking' });
+  const [{ state, scope }, setView] = useState<{ state: LabState; scope?: WorkspaceSession }>({ state: { view: 'checking' } });
+  const [dirty, setDirty] = useState(false);
   const channel = useRef<BroadcastChannel | null>(null);
-  const [session] = useState(() => createSession(setState, () => channel.current?.postMessage('changed')));
+  const position = useRef<{ scope: WorkspaceSession; top: number; focus: Element | null } | null>(null);
+  const [session] = useState(() => createSession((state, scope) => {
+    if (scope && state.view === 'checking' && !position.current) {
+      position.current = { scope, top: window.scrollY, focus: document.activeElement };
+    }
+    if (position.current?.scope !== scope) position.current = null;
+    setView({ state, scope });
+  }, () => channel.current?.postMessage('changed')));
+
+  useLayoutEffect(() => {
+    const previous = position.current;
+    if (!previous || state.view !== 'account' || previous.scope !== scope) return;
+    position.current = null;
+    if (previous.focus instanceof HTMLElement || previous.focus instanceof SVGElement) {
+      previous.focus.focus({ preventScroll: true });
+    }
+    window.scrollTo(0, previous.top);
+  }, [state, scope]);
 
   useEffect(() => { document.documentElement.lang = language; }, [language]);
   useEffect(() => {
@@ -44,19 +69,25 @@ export function LabShell({ children }: Content) {
     };
   }, [session]);
 
-  return <LabView state={state} session={session} language={language} setLanguage={setLanguage}>
+  const visible = state.view === 'account';
+  return <LabView state={state} session={session} language={language} setLanguage={setLanguage}
+    dirty={dirty} workspace={Workspace && scope && <div key={scope.key} hidden={!visible} inert={!visible}>
+      <Workspace scope={scope} language={language} visible={visible} onDirty={setDirty} />
+    </div>}>
     {children}
   </LabView>;
 }
 
 type ViewProps = Content & {
   state: LabState;
+  workspace?: ReactNode;
+  dirty?: boolean;
   session: LabSession;
   language: Language;
   setLanguage: (language: Language) => void;
 };
 
-export function LabView({ state, session, language, setLanguage, children }: ViewProps) {
+export function LabView({ state, session, language, setLanguage, children, workspace, dirty }: ViewProps) {
   const t = messages[language];
   const alternate = language === 'ja' ? 'en' : 'ja';
   const progress = state.busy === 'submit' ? t.submitting : state.busy === 'invite' ? t.issuing :
@@ -64,13 +95,26 @@ export function LabView({ state, session, language, setLanguage, children }: Vie
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(state.view);
   useEffect(() => {
-    if (previous.current !== state.view && previous.current !== 'checking') heading.current?.focus();
+    if (previous.current !== state.view && previous.current !== 'checking' && state.view !== 'checking') heading.current?.focus();
     previous.current = state.view;
   }, [state.view]);
 
-  return <main className="lab" lang={language}>
+  const signedIn = state.view === 'account';
+  const languageButton = <button type="button" className="language" lang={alternate} onClick={() => setLanguage(alternate)}>
+    {alternate === 'en' ? 'English' : '日本語'}
+  </button>;
+  return <main className={signedIn ? 'lab signed-in' : 'lab'} lang={language}>
     <div className="lab-column">
-      <h1 ref={heading} tabIndex={-1}>MicroSeg Lab</h1>
+      <header>
+        <h1 ref={heading} tabIndex={-1}>MicroSeg Lab</h1>
+        {signedIn && <>
+          <p className="identity">{state.account.email} · {t[state.account.role]}</p>
+          {languageButton}
+          <button type="button" className="alternate" onClick={() => {
+            if (!dirty || window.confirm(t.discard)) void session.logout();
+          }}>{t.logout}</button>
+        </>}
+      </header>
       <p role="status" className={progress ? 'sr-only' : undefined}>
         {progress ?? (state.notice ? t[state.notice] : state.view === 'checking'
           ? (state.busy ? t.leaving : t.checking) : null)}
@@ -80,19 +124,14 @@ export function LabView({ state, session, language, setLanguage, children }: Vie
         <button className="primary" type="button" onClick={session.retry}>{t.retry}</button>}
       {(state.view === 'login' || state.view === 'accept') &&
         <Credentials key={state.view} accept={state.view === 'accept'} busy={!!state.busy} t={t} session={session} />}
-      {state.view === 'account' &&
-        <Fragment key={state.account.role + ':' + state.account.email}>
-          <div className="identity">
-            <strong>{state.account.email}</strong>
-            <p>{t[state.account.role]}</p>
-          </div>
-          {typeof children === 'function' ? children(state.account) : children}
-          {state.account.role === 'admin' && <Invitation state={state} session={session} t={t} />}
-          <button type="button" className="alternate" onClick={session.logout}>{t.logout}</button>
-        </Fragment>}
-      <button type="button" className="language" lang={alternate} onClick={() => setLanguage(alternate)}>
-        {alternate === 'en' ? 'English' : '日本語'}
-      </button>
+      {signedIn && (typeof children === 'function' ? children(state.account) : children)}
+      {workspace}
+      {signedIn && state.account.role === 'admin' &&
+        <details className="admin" key={state.account.email} open={state.invitation ? true : undefined}>
+          <summary>{t.invitations}</summary>
+          <Invitation state={state} session={session} t={t} />
+        </details>}
+      {!signedIn && languageButton}
     </div>
   </main>;
 }
