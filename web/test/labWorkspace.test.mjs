@@ -5,8 +5,9 @@ import { createSession } from '../src/lab/session.ts';
 import { labApi, LabError, isPending, watchHistory } from '../src/lab/labApi.ts';
 import { newEditor, appendPolygon, stepHistory } from '../src/polygon.ts';
 import { polygonCsv } from '../src/polygonExport.ts';
+import { polygonMask } from '../src/polygonDownload.ts';
 import { hashOriginal } from '../src/session.ts';
-import { originalBytes, projectEdits, restoreEdits, projectAvailable } from '../src/lab/projects.ts';
+import { openProject, originalBytes, projectEdits, restoreEdits, projectAvailable } from '../src/lab/projects.ts';
 
 const account = { email: 'owner@example.test', role: 'user' };
 const me = () => Response.json(account);
@@ -220,4 +221,148 @@ test('upload keeps PNG and JPEG bytes in standard base64 and rejects renamed non
     assert.equal(await originalBytes(file), original);
   }
   await assert.rejects(originalBytes(new File(['text'], 'fake.png')), { status: 415 });
+});
+
+const admin = () => Response.json({ ...account, role: 'admin' });
+const invitation = () => Response.json({ code: 'a'.repeat(43) });
+const recipient = 'member@example.test';
+
+for (const phase of ['before invite', 'after invite', 'invite denial', 'clipboard']) {
+  test('identity verification suspends the same workspace during ' + phase, async () => {
+    const check = Promise.withResolvers();
+    const denied = phase === 'invite denial';
+    const clipboard = phase === 'clipboard';
+    const responses = [phase === 'before invite' ? check.promise : admin(),
+      denied ? new Response(null, { status: 403 }) : invitation(),
+      phase === 'before invite' || clipboard ? admin() : check.promise];
+    const { session, current } = setup(admin(), ...responses, check.promise);
+    await session.refresh();
+    const { workspace } = current();
+    let copied = false;
+    const issuing = session.invite(recipient);
+    if (clipboard) await issuing;
+    const pending = clipboard ? session.copy(async () => { copied = true; }) : issuing;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(current().workspace, workspace);
+    assert.deepEqual(current().state, { view: 'checking' });
+    assert.equal(workspace.active(), false);
+    assert.equal(copied, false);
+    check.resolve(admin());
+    await pending;
+    assert.equal(current().workspace, workspace);
+    assert.equal(workspace.active(), true);
+    if (clipboard) assert.equal(current().state.notice, 'copied');
+    else if (denied) assert.equal(current().state.error, 'inviteFailed');
+    else assert.equal(current().state.invitation.email, recipient);
+  });
+}
+
+test('clearing a pending invitation cannot uncover the editor or reveal a late code', async () => {
+  const check = Promise.withResolvers();
+  const { session, current } = setup(admin(), admin(), invitation(), check.promise);
+  await session.refresh();
+  const { workspace } = current();
+  const pending = session.invite(recipient);
+  await new Promise(resolve => setImmediate(resolve));
+  session.clear();
+  assert.equal(current().state.view, 'checking');
+  assert.equal(workspace.active(), false);
+  check.resolve(admin());
+  await pending;
+  assert.equal(current().state.invitation, undefined);
+  assert.equal(current().workspace, workspace);
+  assert.ok(workspace.active());
+});
+
+test('a failed identity check or logout cannot be overwritten by clipboard verification', async () => {
+  for (const logout of [false, true]) {
+    const check = Promise.withResolvers();
+    const failure = new Response(null, { status: 503 });
+    const { session, current } = setup(admin(), admin(), invitation(), admin(), check.promise, failure);
+    await session.refresh();
+    const { workspace } = current();
+    await session.invite(recipient);
+    let copied = false;
+    const pending = session.copy(async () => { copied = true; });
+    assert.equal(workspace.active(), false);
+    if (logout) await session.logout();
+    check.resolve(logout ? admin() : failure);
+    await pending;
+    assert.equal(copied, false);
+    assert.equal(workspace.active(), false);
+    assert.deepEqual(current().state, { view: 'unavailable', error: logout ? 'logoutFailed' : 'checkFailed' });
+  }
+});
+
+test('encoded coordinates and asymmetric pixels survive all EXIF orientations, including mirrors', async t => {
+  const { session, current } = setup(me());
+  await session.refresh();
+  const api = labApi(current().workspace, async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body).prompt.points, [[600, 400, 1]]);
+    return Response.json(job);
+  });
+  t.after(() => {
+    delete globalThis.Image;
+    delete globalThis.createImageBitmap;
+    delete globalThis.document;
+  });
+  // Corner labels in raster order, then the browser's eight EXIF transformations.
+  const oriented = ['abcd', 'badc', 'dcba', 'cdab', 'acbd', 'cadb', 'dbca', 'bdac'];
+  for (const orientation of [6, 2, 3, 4, 5, 7, 8, 1]) {
+    const swap = orientation >= 5;
+    const pixels = oriented[orientation - 1];
+    // Synthetic JPEG APP1 and scan markers. Browser decoders are simulated in Node.
+    const bytes = Buffer.from([255, 216, 255, 225, 0, 34, 69, 120, 105, 102, 0, 0,
+      73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0,
+      255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 255, 217]);
+    const original = bytes.toString('base64');
+    const sha256 = await hashOriginal(new File([bytes], 'original.jpg'));
+    globalThis.Image = class {
+      naturalWidth = swap ? 800 : 1200;
+      naturalHeight = swap ? 1200 : 800;
+      async decode() {}
+    };
+    let closed = false;
+    globalThis.createImageBitmap = async (file, options) => {
+      assert.equal(options.imageOrientation, 'none');
+      // Some decoders still apply APP1 even if dimensions did not change.
+      const auto = Buffer.from(await file.arrayBuffer()).includes('Exif');
+      return { width: auto && swap ? 800 : 1200, height: auto && swap ? 1200 : 800,
+        pixels: auto ? pixels : 'abcd', close() { closed = true; } };
+    };
+    let drawn;
+    const spans = [];
+    globalThis.document = { createElement: () => ({
+      getContext: () => ({
+        drawImage(bitmap, ...args) {
+          assert.deepEqual(args, [0, 0]);
+          drawn = bitmap.pixels;
+        },
+        fillRect(...span) { spans.push(span); },
+      }),
+      toBlob(done, type) {
+        assert.deepEqual([this.width, this.height, type], [1200, 800, 'image/png']);
+        done(new Blob(['mask'], { type }));
+      },
+      toDataURL(type) {
+        assert.equal(type, 'image/png');
+        assert.deepEqual([this.width, this.height], [1200, 800]);
+        return 'data:image/png;base64,' + btoa(drawn);
+      },
+    }) };
+    const opened = await openProject({ ...project, original, sha256 });
+    const { image, editor } = opened;
+    assert.deepEqual([image.width, image.height], [1200, 800]);
+    assert.equal(image.url, 'data:image/png;base64,' + btoa('abcd'));
+    assert.equal(closed, true);
+    assert.equal(image.file.type, 'image/jpeg');
+    assert.equal(await originalBytes(image.file), original);
+    const points = [{ x: 1198, y: 1 }, { x: 1200, y: 1 }, { x: 1200, y: 2 }, { x: 1198, y: 2 }];
+    const saved = await projectEdits(image, appendPolygon(editor, points, 2));
+    assert.deepEqual(saved.edits.image, { width: 1200, height: 800, sha256 });
+    const restored = await restoreEdits({ ...project, original, sha256, ...saved }, image);
+    await polygonMask(restored.polygons[0], image.width, image.height);
+    assert.deepEqual(spans, [[1198, 1, 2, 1]]);
+    await api.submit(summary, image, 'orientation-' + orientation);
+  }
 });

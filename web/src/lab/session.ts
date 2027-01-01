@@ -28,7 +28,7 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
   // Clipboard feedback and expiry checks share the current session revision.
   let revision = 0;
   let refreshing = -1;
-  let expiry = -1;
+  let verifying = -1;
   let locked = false;
   let postingLogout = false;
   let postingCredentials = false;
@@ -49,7 +49,7 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
     const { signal } = lifetime;
     workspace = {
       key: revision, account, signal,
-      active: () => !signal.aborted && state.view === 'account' && expiry !== revision,
+      active: () => !signal.aborted && state.view === 'account' && verifying !== revision,
       expire() {
         if (signal.aborted) return;
         revision++;
@@ -64,7 +64,7 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
     // A cross-tab reset replaces the form, but cannot cancel its POST.
     state = postingCredentials && (next.view === 'login' || next.view === 'accept')
       ? { ...next, busy: 'submit' } : next;
-    publish(expiry === revision && state.view === 'account' ? { view: 'checking' } : state, workspace);
+    publish(verifying === revision && state.view === 'account' ? { view: 'checking' } : state, workspace);
   }
 
   function showAccount(account: Account) {
@@ -74,6 +74,12 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
   }
 
   async function verify(id: number, previous?: LabState) {
+    // Retain the account snapshot for invitation and clipboard transitions,
+    // but never publish it or allow workspace actions while /me is pending.
+    if (state.view === 'account') {
+      verifying = id;
+      publish({ view: 'checking' }, workspace);
+    }
     let account: Account;
     try {
       account = await api.me();
@@ -89,7 +95,13 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
     }
     if (revision !== id) return false;
     if (previous?.view === 'account' && previous.account.email === account.email &&
-        previous.account.role === account.role) return true;
+        previous.account.role === account.role) {
+      if (verifying === id) {
+        verifying = -1;
+        publish(state, workspace);
+      }
+      return true;
+    }
     if (previous?.view === 'account') revision++;
     showAccount(account);
     return false;
@@ -200,12 +212,13 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
   }
 
   async function invite(email: string) {
-    if (state.view !== 'account' || state.account.role !== 'admin' || state.busy || state.invitation) return;
+    if (verifying === revision || state.view !== 'account' || state.account.role !== 'admin' || state.busy || state.invitation) return;
     const id = ++revision;
     const { account } = state;
-    show({ view: 'account', account, busy: 'invite' });
+    const issuing: LabState = { view: 'account', account, busy: 'invite' };
+    show(issuing);
     // The HttpOnly cookie can change in another tab, including during the POST.
-    if (!await verify(id, state) || revision !== id) return;
+    if (!await verify(id, issuing) || revision !== id || state !== issuing) return;
     let code: string;
     postingInvite = true;
     try {
@@ -221,13 +234,13 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
       postingInvite = false;
       if (revision !== id && state.view === 'account' && state.busy === 'invite') showAccount(state.account);
     }
-    if (revision === id && await verify(id, state) && revision === id) {
+    if (revision === id && await verify(id, issuing) && revision === id && state === issuing) {
       show({ view: 'account', account, invitation: { email, code } });
     }
   }
 
   async function copy(write: (code: string) => Promise<void>) {
-    if (state.view !== 'account' || !state.invitation || state.busy) return;
+    if (verifying === revision || state.view !== 'account' || !state.invitation || state.busy) return;
     const { account, invitation } = state;
     const copying: LabState = { view: 'account', account, invitation, busy: 'copy' };
     show(copying);
@@ -242,7 +255,7 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
 
   function clear() {
     if (state.view !== 'account') return;
-    if (state.busy === 'invite') revision++;
+    if (state.busy === 'invite' && verifying !== revision) revision++;
     showAccount(state.account);
   }
 
@@ -256,13 +269,8 @@ export function createSession(publish: (state: LabState, workspace?: WorkspaceSe
 
   // Clipboard permission can remain pending indefinitely. Keep checking until sign-out.
   async function checkExpiry() {
-    if (state.view !== 'account' || state.busy === 'invite' || expiry === revision) return;
-    // Hide the view without replacing the snapshot used by a pending copy.
-    const id = expiry = revision;
-    publish({ view: 'checking' }, workspace);
-    const same = await verify(id, state);
-    if (expiry === id) expiry = -1;
-    if (same && revision === id) publish(state, workspace);
+    if (state.view !== 'account' || state.busy === 'invite' || verifying === revision) return;
+    await verify(revision, state);
   }
 
   return { refresh, retry, switchForm, submit, logout, invite, copy, clear, lock, checkExpiry };
