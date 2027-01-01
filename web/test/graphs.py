@@ -5,6 +5,7 @@ import math
 import re
 import shutil
 import subprocess
+import time
 from xml.etree import ElementTree as ET
 
 
@@ -100,12 +101,25 @@ def check_render(pdf):
 def run():
     from playwright.sync_api import expect
     from distances import distance_viewer
-    from morphology import choose, download, mask, square
+    from morphology import choose, mask, square
     from smoke import object_action, setting
 
     with distance_viewer() as (page, image, other, session):
         requests = []
         page.on("request", lambda req: requests.append(req.method) if req.url.startswith("http") else None)
+        next_download_at = 0.0
+
+        def download(action):
+            nonlocal next_download_at
+            # Space actual download events to stay below Chromium's burst limit.
+            delay = next_download_at - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            with page.expect_download() as event:
+                action()
+            file = event.value
+            next_download_at = time.monotonic() + 0.150
+            return file
 
         def button(name):
             return page.get_by_role("button", name=name, exact=True)
@@ -126,9 +140,7 @@ def run():
                 control.scroll_into_view_if_needed()
                 expect(control).to_be_in_viewport(ratio=1)
                 assert control.evaluate("el => el.scrollWidth <= el.clientWidth")
-                with page.expect_download() as event:
-                    page.keyboard.press(key)
-                file = event.value
+                file = download(lambda: page.keyboard.press(key))
                 assert re.fullmatch(rf"microseg-[AB]-particle-distribution-[a-f0-9-]+\.{ext}", file.suggested_filename)
                 assert file.failure() is None
                 files.append(file.path().read_bytes())
@@ -157,7 +169,7 @@ def run():
         load("編集内容を読み込む", mixed)
         expect(page.get_by_text("セッションを読み込みました。", exact=True)).to_be_visible()
         button("マスク 6 を表示").click()
-        before = download(page, button("編集内容を保存"))
+        before = download(button("編集内容を保存").click).path().read_bytes()
         page.set_viewport_size({"width": 320, "height": 800})
         button("粒子統計").press("Enter")
         original = graphs([1, 4, 9], ja=True)
@@ -174,7 +186,7 @@ def run():
         weighted = graphs([1, 4, 9], "area")
         assert weighted != original
         assert page.evaluate("dispatchEvent(new Event('beforeunload', {cancelable:true}))")
-        assert download(page, button("Save edits")) == before
+        assert download(button("Save edits").click).path().read_bytes() == before
         expect(button("Undo")).to_be_disabled()
         button("New polygon").click()
         expect(group.get_by_role("button", disabled=True)).to_have_count(2)
