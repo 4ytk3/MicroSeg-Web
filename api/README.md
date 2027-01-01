@@ -4,7 +4,7 @@
 
 引数なしの `python -B -m api` と `python -B -m api --mode local` は同じ動作です。ローカルモードでは `127.0.0.1` の空きポートだけで待ち受けます。`--sam`、`--sam-lora`、`--sam21`、`--device` の使い方は下記のとおりです。
 
-**現在、サーバーモードは起動できません。** `--mode server` には固定の `--server-origin` が一つ必要です。設定が正しくても認証と非公開ストレージが未実装のため、終了コード 2 で停止します。モデルの読み込み、ソケットの作成、トークンの発行は行いません。設定の不足や誤りでローカルモードに切り替わることもありません。
+**現在、サーバーモードは起動できません。** `--mode server` には固定の `--server-origin` が一つ必要です。設定が正しくてもサーバーモードに認証と非公開ストレージが未接続のため、終了コード 2 で停止します。モデルの読み込み、ソケットの作成、トークンの発行は行いません。設定の不足や誤りでローカルモードに切り替わることもありません。
 
 次の例はどちらもオリジンの検証を通過した後、起動を拒否します。
 
@@ -25,6 +25,59 @@ python -B -m api --mode server --server-origin https://lab.example.org:8443
 ```sh
 python3.12 -B -S -m unittest discover -s api/tests -p test_cli.py -v
 ```
+
+## 研究室版の認証を単独で検証する
+
+`api.lab` は PostgreSQL を使う Python ライブラリです。起動処理からは呼び出されず、HTTP の待ち受けやメール送信は行いません。Cookie、CSRF 対策、TLS、UI は対象外です。
+
+Python 3.12 と `lab` 追加依存（argon2-cffi、psycopg 3）を用意し、合成データ専用の使い捨て PostgreSQL を使います。リポジトリのルートで、テスト用 Unix ソケットを指定して実行します。
+
+```sh
+export MICROSEG_TEST_DSN='host=/pg dbname=synthetic user=lab'
+python -B -m unittest discover -s api/tests -p test_lab_identity.py -v
+```
+
+テストは接続先の指定や追加依存がなければスキップします。各テストは `public` に固有の接頭辞でテーブルを作成し、自分で作成したテーブルだけを削除します。スキーマ作成権限は不要です。
+
+### オフラインでの初期設定
+
+手動検証では同じ環境の `python -B` で次を実行します。パスワードは合成データ専用のものを端末から入力してください。パスワードやトークンをコマンド引数、履歴、ログに残さないでください。
+
+```python
+import os
+from getpass import getpass
+from api.lab.offline import install_schema, bootstrap_admin
+
+dsn = os.environ["MICROSEG_TEST_DSN"]
+install_schema(dsn)
+bootstrap_admin(dsn, "admin@example.test", getpass("初期管理者のパスワード: "))
+```
+
+`install_schema` は `public` に `microseg_lab_` で始まるテーブルを一括作成します。既存テーブルの上書きや自動更新は行いません。初期管理者の作成に成功できるのは一度だけです。手動で作成したテーブルは使い捨て DB の破棄まで残ります。
+
+### 招待と認証
+
+同じ Python セッションで管理者と招待された利用者の操作を順に試せます。公開登録はありません。
+
+```python
+from api.lab.identity import IdentityService
+
+identity = IdentityService(dsn)
+admin = identity.login("admin@example.test", getpass("管理者のパスワード: "))
+invite = identity.invite(admin, "member@example.test")
+identity.logout(admin)
+
+identity.accept_invitation(invite, "member@example.test", getpass("利用者の新しいパスワード: "))
+session = identity.login("member@example.test", getpass("利用者のパスワード: "))
+principal = identity.current_principal(session)
+assert principal.role == "user"
+identity.logout(session)
+```
+
+- メールアドレスは ASCII の単一アドレスに限り、前後の半角スペースを除いて全体を小文字化します。管理者の招待は指定先だけが24時間以内に一度使えます。同じ宛先への再発行で旧トークンは無効になります。
+- 新しいパスワードは12〜1,024文字で、空白だけの値は拒否します。保存するのは Argon2id のハッシュです。招待とセッションのトークンには各32バイトの乱数を使い、DB には SHA-256 ダイジェストだけを保存します。
+- セッションは発行から8時間で失効します。権限は操作時に DB から読みます。ログアウトすると対象のセッションだけが直ちに無効になります。
+- ログインは最初の失敗から15分間に5回失敗すると、その期間が終わるまで同じアカウントへの試行を拒否します。成功時は回数をリセットします。未登録アドレスのカウンターは登録済みのものと分離し、最大1,024枠で共有します。認証・認可の拒否は共通の `IdentityError` で通知します。
 
 ## ローカル環境の準備と起動
 

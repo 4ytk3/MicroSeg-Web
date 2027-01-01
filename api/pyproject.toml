@@ -6,3 +6,6 @@ dependencies = ["fastapi", "pillow", "uvicorn"]
 
 [tool.uv]
 package = false
+
+[project.optional-dependencies]
+lab = ["argon2-cffi>=25,<26", "psycopg[binary]>=3.2,<4"]
