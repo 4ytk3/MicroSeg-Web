@@ -255,3 +255,54 @@ test('a late cookie change rechecks the active tab instead of keeping a supersed
   await login;
   assert.deepEqual(run.state, { view: 'account', account: member });
 });
+
+for (const view of ['login', 'accept']) {
+  test(`cross-tab resets keep a pending ${view} POST single-use until it settles`, async () => {
+    const path = view === 'login' ? 'login' : 'invitations/accept';
+    for (const reads of [1, 2]) {
+      for (const success of [true, false]) {
+        const pending = Promise.withResolvers();
+        const run = setup(denied(), pending.promise, ...Array.from({ length: reads }, () => denied()),
+          ...(view === 'login' && success ? [me(admin)] : []), ok(), me(member));
+        const s = run.session;
+        await s.refresh();
+        if (view === 'accept') s.switchForm();
+        const first = s.submit(admin.email, 'synthetic password', code);
+        for (let i = 0; i < reads; i++) await s.refresh(true);
+        if (view === 'accept' && run.state.view === 'login') s.switchForm();
+        await s.submit(view === 'login' ? member.email : admin.email, 'synthetic password', code);
+        assert.deepEqual(run.calls, ['me', path, ...Array(reads).fill('me')]);
+        assert.equal(run.state.busy, 'submit');
+
+        pending.resolve(success ? ok() : denied());
+        await first;
+        if (view === 'login' && success) {
+          assert.deepEqual(run.state, { view: 'account', account: admin });
+          assert.equal(run.broadcasts, 1);
+        } else {
+          assert.equal(run.state.view, 'login');
+          assert.equal(run.state.error, undefined);
+          assert.equal(run.state.busy, undefined);
+          await s.submit(member.email, 'synthetic password');
+          assert.deepEqual(run.state, { view: 'account', account: member });
+        }
+      }
+    }
+  });
+}
+
+test('cross-tab resets keep newer expiry feedback when a stale acceptance settles', async () => {
+  const pending = Promise.withResolvers();
+  const run = setup(denied(), pending.promise, me(other), denied());
+  const s = run.session;
+  await s.refresh();
+  s.switchForm();
+  const accepting = s.submit(member.email, 'synthetic password', code);
+  await s.refresh(true);
+  assert.deepEqual(run.state, { view: 'account', account: other });
+  await s.checkExpiry();
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired', busy: 'submit' });
+  pending.resolve(ok());
+  await accepting;
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired' });
+});

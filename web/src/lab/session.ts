@@ -21,10 +21,13 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   let revision = 0;
   let refreshing = -1;
   let locked = false;
+  let postingCredentials = false;
   let postingInvite = false;
   function show(next: LabState) {
-    state = next;
-    publish(next);
+    // A cross-tab reset replaces the form, but cannot cancel its POST.
+    state = postingCredentials && (next.view === 'login' || next.view === 'accept')
+      ? { ...next, busy: 'submit' } : next;
+    publish(state);
   }
 
   function showAccount(account: Account) {
@@ -81,20 +84,23 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     if (state.busy || (state.view !== 'login' && state.view !== 'accept')) return;
     const { view } = state;
     const id = ++revision;
-    show({ view, busy: 'submit' });
+    postingCredentials = true;
+    show({ view });
+    let error: Feedback['error'];
     try {
-      if (view === 'accept') {
-        await api.accept(email, password, code);
-        if (revision === id) show({ view: 'login', notice: 'accepted' });
-        return;
-      }
-      await api.login(email, password);
-    } catch (error) {
-      if (revision === id) show({ view, error: unavailable(error) ? 'tryLater' :
-        view === 'accept' ? 'acceptFailed' : 'loginFailed' });
-      return;
+      if (view === 'accept') await api.accept(email, password, code);
+      else await api.login(email, password);
+    } catch (cause) {
+      error = unavailable(cause) ? 'tryLater' : view === 'accept' ? 'acceptFailed' : 'loginFailed';
+    } finally {
+      postingCredentials = false;
     }
-    await cookieChanged(id, 'login');
+    if (view === 'login' && !error) return cookieChanged(id, 'login');
+    if (revision === id) show(error ? { view, error } : { view: 'login', notice: 'accepted' });
+    else if (state.busy === 'submit') {
+      const { busy, ...current } = state;
+      show(current);
+    }
   }
 
   async function logout() {
