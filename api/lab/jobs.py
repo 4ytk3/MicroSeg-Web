@@ -60,9 +60,12 @@ class Job:
 
 
 @contextmanager
-def _jobs(dsn, namespace):
+def _jobs(dsn, namespace, *, write=False):
     try:
         with _transaction(dsn, namespace) as execute:
+            if write:
+                # After a lock wait, use the latest committed job state.
+                execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             # _transaction has validated the short, lowercase ASCII namespace.
             yield execute, f'public."{namespace}_jobs"'
     except (psycopg.Error, IdentityError, ValueError):
@@ -115,15 +118,12 @@ class JobService:
         self._namespace = namespace
 
     @contextmanager
-    def _owner(self, session, *, admission=False):
-        with _jobs(self._dsn, self._namespace) as (execute, table):
-            if admission:
-                # Reads after the admission lock must see commits made since authentication.
-                execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    def _owner(self, session, *, write=False):
+        with _jobs(self._dsn, self._namespace, write=write) as (execute, table):
             yield execute, table, _principal(execute, session).user_id
 
     def submit(self, session: str, key: str, image: bytes, prompt: dict) -> Job:
-        with self._owner(session, admission=True) as (execute, table, owner):
+        with self._owner(session, write=True) as (execute, table, owner):
             if (type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                     or type(image) is not bytes or not 1 <= len(image) <= MAX_IMAGE_BYTES):
                 raise JobError()
@@ -167,7 +167,7 @@ class JobService:
             return row[0]
 
     def cancel(self, session: str, job_id: UUID) -> Job:
-        with self._owner(session) as (execute, table, owner):
+        with self._owner(session, write=True) as (execute, table, owner):
             row = execute(
                 f"""UPDATE {table}
                     SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE 'cancelling' END,
@@ -196,7 +196,7 @@ class JobWorker:
 
     def reconcile(self, *, gpu_idle: bool) -> int:
         """Offline only, after stopping old workers and checking the device."""
-        with _jobs(self._dsn, self._namespace) as (execute, table):
+        with _jobs(self._dsn, self._namespace, write=True) as (execute, table):
             if gpu_idle is not True or not execute(
                 "SELECT pg_try_advisory_lock(%s)", (_GPU_LOCK,)
             ).fetchone()[0]:
@@ -209,7 +209,9 @@ class JobWorker:
 
     def run_one(self, infer: Callable[[bytes, dict, Callable[[int], bool]], dict]) -> bool:
         """Run at most one synchronous inference. Never reconnect within a claim."""
-        with _jobs(self._dsn, self._namespace) as (execute, table):
+        with _jobs(self._dsn, self._namespace, write=True) as (execute, table):
+            # Keep READ COMMITTED on this worker connection after each explicit commit.
+            execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
             lock = execute("SELECT pg_try_advisory_lock(%s)", (_GPU_LOCK,))
             if not lock.fetchone()[0]:
                 return False

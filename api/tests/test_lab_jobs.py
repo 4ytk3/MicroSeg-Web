@@ -1,9 +1,11 @@
 """Synthetic integration tests. Only use a disposable PostgreSQL database."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import os
 import secrets
 from threading import Barrier, Event
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -27,6 +29,9 @@ from api.lab.offline import bootstrap_admin, install_schema
 IMAGE = b"P5\n2 2\n255\n\x00\xff\xff\x00"
 PROMPT = {"model": "sam", "points": [[0, 1, 1]], "box": None}
 RESULT = {"masks": [{"width": 2, "height": 2, "data": "YA=="}]}
+REPEATABLE_READ_DSN = psycopg.conninfo.make_conninfo(
+    DSN, options=r"-c default_transaction_isolation=repeatable\ read"
+)
 
 
 class JobTests(unittest.TestCase):
@@ -148,10 +153,7 @@ class JobTests(unittest.TestCase):
             self.assertEqual(self.submit("over").status, "queued")
 
     def race_repeatable_read_submits(self, keys):
-        dsn = psycopg.conninfo.make_conninfo(
-            DSN, options=r"-c default_transaction_isolation=repeatable\ read"
-        )
-        service = jobs.JobService(dsn, namespace=self.namespace)
+        service = jobs.JobService(REPEATABLE_READ_DSN, namespace=self.namespace)
         principal = jobs._principal
         authenticated = Barrier(2, timeout=10)
 
@@ -243,6 +245,71 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(jobs.JobError):
             self.jobs.result(self.session, first.id)
         self.assertTrue(other.run_one(lambda *_: RESULT))
+
+    def test_repeatable_read_completion_waits_for_cancellation_then_advances_queue(self):
+        first = self.submit()
+        second = self.submit("second")
+        worker = jobs.JobWorker(REPEATABLE_READ_DSN, namespace=self.namespace)
+        started, finish = Event(), Event()
+        owner = self.jobs._owner
+
+        def infer(*_):
+            started.set()
+            finish.wait(10)
+            return RESULT
+
+        @contextmanager
+        def hold_cancellation(*args, **kwargs):
+            with owner(*args, **kwargs) as transaction:
+                yield transaction
+                # Keep cancel's row lock until PostgreSQL sees the completion waiting.
+                execute, _, _ = transaction
+                finish.set()
+                deadline = monotonic() + 10
+                while not execute("""
+                    SELECT EXISTS (SELECT FROM pg_locks
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                """).fetchone()[0]:
+                    if monotonic() >= deadline:
+                        self.fail("completion did not wait for cancellation")
+                    sleep(0.01)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(worker.run_one, infer)
+            try:
+                self.assertTrue(started.wait(10))
+                with patch.object(self.jobs, "_owner", hold_cancellation):
+                    self.assertEqual(self.jobs.cancel(self.session, first.id).status, "cancelling")
+            finally:
+                finish.set()
+            self.assertTrue(future.result(timeout=10))
+        self.assertEqual(self.jobs.status(self.session, first.id).status, "cancelled")
+        with self.assertRaises(jobs.JobError):
+            self.jobs.result(self.session, first.id)
+        self.assertTrue(worker.run_one(lambda *_: RESULT))
+        self.assertEqual(self.jobs.result(self.session, second.id), RESULT)
+
+    def test_repeatable_read_cancel_after_concurrent_progress(self):
+        job = self.submit()
+        service = jobs.JobService(REPEATABLE_READ_DSN, namespace=self.namespace)
+        principal = jobs._principal
+        observed = []
+
+        def infer(image, prompt, progress):
+            def authenticate(execute, session):
+                owner = principal(execute, session)
+                # Commit a worker update between cancellation's authentication and UPDATE.
+                observed.append(progress(45))
+                return owner
+
+            with patch.object(jobs, "_principal", authenticate):
+                observed.append(service.cancel(self.session, job.id).status)
+            return RESULT
+
+        self.assertTrue(self.worker.run_one(infer))
+        self.assertEqual(observed, [True, "cancelling"])
+        done = self.jobs.status(self.session, job.id)
+        self.assertEqual((done.status, done.progress), ("cancelled", 45))
 
     def test_one_claim_across_racing_workers(self):
         first = self.submit()
