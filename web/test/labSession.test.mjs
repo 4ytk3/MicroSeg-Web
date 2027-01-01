@@ -163,6 +163,41 @@ test('idle expiry removes a visible code and stops further background checks', a
   assert.equal(run.calls.length, 5);
 });
 
+test('Clear hides the code without discarding an outstanding expiry check', async () => {
+  const check = Promise.withResolvers();
+  const run = setup(me(), me(), Response.json({ code }), me(), check.promise);
+  const s = run.session;
+  await s.refresh();
+  await s.invite(member.email);
+  const checking = s.checkExpiry();
+  s.clear();
+  assert.equal(run.state.invitation, undefined);
+  check.resolve(denied());
+  await checking;
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired' });
+});
+
+test('expiry checks continue during a pending clipboard write and prevent stale feedback', async () => {
+  const write = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const run = setup(me(), me(), Response.json({ code }), me(), me(), me(), denied());
+  const s = run.session;
+  await s.refresh();
+  await s.invite(member.email);
+  const copying = s.copy(() => {
+    started.resolve();
+    return write.promise;
+  });
+  await started.promise;
+  await s.checkExpiry();
+  assert.equal(run.state.busy, 'copy');
+  await s.checkExpiry();
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired' });
+  write.reject(new Error('clipboard unavailable'));
+  await copying;
+  assert.deepEqual(run.state, { view: 'login', notice: 'expired' });
+});
+
 test('copy is single-use in the UI and writes only the code', async () => {
   const run = setup(me(), me(), Response.json({ code }), me(), me());
   await run.session.refresh();
@@ -186,6 +221,27 @@ test('focus during invitation submission supersedes stale results', async () => 
   await issuing;
   assert.equal(before, 'login');
   assert.equal(run.state.invitation, undefined);
+});
+
+test('focus keeps issuance disabled until the outstanding invitation POST settles', async () => {
+  for (const result of [Response.json({ code }), denied(503)]) {
+    const late = Promise.withResolvers();
+    const run = setup(me(), me(), late.promise, me(), me(), Response.json({ code }), me());
+    const s = run.session;
+    await s.refresh();
+    const issuing = s.invite(member.email);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(run.calls.at(-1), 'invitations');
+    await s.refresh();
+    await s.invite(member.email);
+    assert.equal(run.calls.filter(path => path === 'invitations').length, 1);
+    assert.equal(run.state.busy, 'invite');
+    late.resolve(result);
+    await issuing;
+    assert.deepEqual(run.state, { view: 'account', account: admin });
+    await s.invite(member.email);
+    assert.deepEqual(run.state.invitation, { email: member.email, code });
+  }
 });
 
 test('a late cookie change rechecks the active tab instead of keeping a superseded account', async () => {

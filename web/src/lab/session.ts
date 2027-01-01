@@ -17,13 +17,20 @@ const unavailable = (error: unknown) =>
 
 export function createSession(publish: (state: LabState) => void, changed: () => void, api = authApi()) {
   let state: LabState = { view: 'checking' };
-  // Synchronous transitions guard double clicks. Every new operation invalidates older continuations.
+  // Clipboard feedback and expiry checks share the current session revision.
   let revision = 0;
   let refreshing = -1;
   let locked = false;
+  let postingInvite = false;
   function show(next: LabState) {
     state = next;
     publish(next);
+  }
+
+  function showAccount(account: Account) {
+    // A focus check can discard the result, but cannot cancel a POST already sent.
+    if (postingInvite && account.role === 'admin') show({ view: 'account', account, busy: 'invite' });
+    else show({ view: 'account', account });
   }
 
   async function verify(id: number, previous?: LabState) {
@@ -32,6 +39,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
       account = await api.me();
     } catch (error) {
       if (revision !== id) return false;
+      if (previous?.view === 'account') revision++;
       if (!denied(error)) show({ view: 'unavailable', error: 'checkFailed' });
       else if (previous?.view === 'login' || previous?.view === 'accept') show(previous);
       else if (previous?.view === 'account') show({ view: 'login', notice: 'expired' });
@@ -41,7 +49,8 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     if (revision !== id) return false;
     if (previous?.view === 'account' && previous.account.email === account.email &&
         previous.account.role === account.role) return true;
-    show({ view: 'account', account });
+    if (previous?.view === 'account') revision++;
+    showAccount(account);
     return false;
   }
 
@@ -57,7 +66,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
       show({ view: 'checking' });
     }
     if (await verify(id, previous) && revision === id && previous?.view === 'account') {
-      show({ view: 'account', account: previous.account });
+      showAccount(previous.account);
     }
     if (refreshing === id) refreshing = -1;
   }
@@ -121,6 +130,7 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     // The HttpOnly cookie can change in another tab, including during the POST.
     if (!await verify(id, state) || revision !== id) return;
     let code: string;
+    postingInvite = true;
     try {
       code = await api.invite(email);
     } catch (error) {
@@ -130,6 +140,9 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
       if (error instanceof AuthError && error.status === 403 && !await verify(id, state)) return;
       if (revision === id) show({ view: 'account', account, error: unavailable(error) ? 'tryLater' : 'inviteFailed' });
       return;
+    } finally {
+      postingInvite = false;
+      if (revision !== id && state.view === 'account' && state.busy === 'invite') showAccount(state.account);
     }
     if (revision === id && await verify(id, state) && revision === id) {
       show({ view: 'account', account, invitation: { email, code } });
@@ -139,21 +152,21 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
   async function copy(write: (code: string) => Promise<void>) {
     if (state.view !== 'account' || !state.invitation || state.busy) return;
     const { account, invitation } = state;
-    const id = ++revision;
-    show({ view: 'account', account, invitation, busy: 'copy' });
-    if (!await verify(id, state) || revision !== id) return;
+    const copying: LabState = { view: 'account', account, invitation, busy: 'copy' };
+    show(copying);
+    if (!await verify(revision, copying) || state !== copying) return;
     try {
       await write(invitation.code);
-      if (revision === id) show({ view: 'account', account, notice: 'copied' });
+      if (state === copying) show({ view: 'account', account, notice: 'copied' });
     } catch {
-      if (revision === id) show({ view: 'account', account, invitation, error: 'copyFailed' });
+      if (state === copying) show({ view: 'account', account, invitation, error: 'copyFailed' });
     }
   }
 
   function clear() {
     if (state.view !== 'account') return;
-    revision++;
-    show({ view: 'account', account: state.account });
+    if (state.busy === 'invite') revision++;
+    showAccount(state.account);
   }
 
   function lock() {
@@ -162,9 +175,9 @@ export function createSession(publish: (state: LabState) => void, changed: () =>
     show({ view: 'checking' });
   }
 
-  // /me has no expiry timestamp. Check idle signed-in tabs, stopping on the first failure.
+  // Clipboard permission can remain pending indefinitely. Keep checking until sign-out.
   async function checkExpiry() {
-    if (state.view === 'account' && !state.busy) await verify(++revision, state);
+    if (state.view === 'account' && state.busy !== 'invite') await verify(revision, state);
   }
 
   return { refresh, switchForm, submit, logout, invite, copy, clear, lock, checkExpiry };
