@@ -20,7 +20,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("requires the lab extra") from None
 
-from api.lab.identity import IdentityError, IdentityService
+from api.lab.identity import IdentityError, IdentityService, _transaction
 from api.lab.offline import bootstrap_admin, install_schema
 
 
@@ -69,6 +69,16 @@ class IdentityTests(unittest.TestCase):
     def admin(self):
         bootstrap_admin(DSN, " Admin@EXAMPLE.test ", self.password, namespace=self.namespace)
         return self.service.login(ADMIN, self.password)
+
+    def test_transaction_uses_read_committed_without_changing_default(self):
+        dsn = psycopg.conninfo.make_conninfo(
+            DSN, options=r"-c default_transaction_isolation=repeatable\ read"
+        )
+        with _transaction(dsn, self.namespace) as execute:
+            default = execute("SHOW default_transaction_isolation").fetchone()
+            current = execute("SHOW transaction_isolation").fetchone()
+            self.assertEqual(default, ("repeatable read",))
+            self.assertEqual(current, ("read committed",))
 
     def test_install_requires_explicit_dsn_and_never_reinitializes(self):
         with patch.object(psycopg, "connect") as connect:

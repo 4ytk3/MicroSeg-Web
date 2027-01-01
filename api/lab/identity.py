@@ -43,6 +43,9 @@ def _transaction(dsn: str, namespace: str):
         for name in ("users", "invitations", "sessions", "login_limits", "bootstrap")
     }
     with psycopg.connect(dsn) as db:
+        # Concurrent claims and login counters rely on a fresh snapshot per statement.
+        db.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+
         def execute(statement, params=None):
             return db.execute(sql.SQL(statement).format(**tables), params)
 
