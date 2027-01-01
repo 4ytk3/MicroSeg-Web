@@ -139,6 +139,26 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cancelled["status"], "cancelled")
         await self.lab("result", 403, id=other["id"], member=True)
 
+    async def test_queue_full_replay_and_cancel(self):
+        self.cookie = await self.admin()
+        project = await self.lab("create", name="cells", original=b64encode(original()).decode())
+        prompt = {"model": "sam", "points": [[2, 1, 1]], "box": None}
+        fields = dict(id=project["id"], revision=1, prompt=prompt)
+        first = await self.lab("submit", key="first", **fields)
+        for i in range(31):
+            await self.lab("submit", key=f"fill-{i}", **fields)
+
+        await self.lab("submit", 429, key="next", **fields)
+        self.assertEqual(await self.lab("submit", key="first", **fields), first)
+        changed = dict(prompt, points=[[1, 1, 1]])
+        await self.lab("submit", 403, key="first", **dict(fields, prompt=changed))
+        self.assertEqual(len(await self.lab("history")), 32)
+        cancelled = await self.lab("cancel", id=first["id"])
+        self.assertEqual(cancelled["status"], "cancelled")
+        admitted = await self.lab("submit", key="next", **fields)
+        self.assertEqual(admitted["status"], "queued")
+        await self.lab("submit", 429, key="overflow", **fields)
+
     async def test_opt_in_exact_routes_and_session_precondition(self):
         path = "/api/lab/projects"
         data = {"account": auth.ADMIN}

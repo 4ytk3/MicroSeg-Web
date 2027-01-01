@@ -10,7 +10,7 @@ from PIL import Image
 from starlette.exceptions import HTTPException
 
 from api.preview import MAX_BYTES
-from .jobs import MAX_IMAGE_BYTES, JobError, JobService
+from .jobs import MAX_IMAGE_BYTES, JobError, JobService, QueueFull
 from .projects import MAX_EDIT_BYTES, ProjectError, ProjectService, RevisionConflict
 
 
@@ -156,5 +156,7 @@ def execute(action: str, session: str, data: dict, projects: ProjectService, job
             return _job(jobs.submit(session, data["key"], project.original, data["prompt"]))
     except RevisionConflict:
         raise HTTPException(409) from None
+    except QueueFull:
+        raise HTTPException(429) from None
     except (ProjectError, JobError):
         raise HTTPException(403) from None

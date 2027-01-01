@@ -28,6 +28,10 @@ class JobError(Exception):
         super().__init__("Job request denied")
 
 
+class QueueFull(JobError):
+    """No active job slot is available for a new submission."""
+
+
 def _prompt(value: dict) -> dict:
     # Keep the request declarative. Only the adapter can choose model files.
     def coordinates(items, size):
@@ -144,7 +148,7 @@ class JobService:
                 f"SELECT count(*) FROM {table} WHERE status IN ('queued', 'running', 'cancelling')"
             ).fetchone()[0]
             if count >= MAX_ACTIVE:
-                raise JobError()
+                raise QueueFull()
             row = execute(
                 f"""INSERT INTO {table} (id, owner_id, request_key, image_hash, image, prompt)
                     VALUES (%s, %s, %s, %s, %s, %s) RETURNING {_SUMMARY}""",
