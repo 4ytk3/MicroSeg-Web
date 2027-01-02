@@ -8,6 +8,7 @@ import { MaskScoreReview } from './MaskScoreReview';
 import type { Copy } from './copy';
 import { ORIGINAL_DISPLAY, reducePreviewNoise, type DisplayAdjustments } from './displayAdjustments';
 import { MAX_FREQUENCY_SIDE, supportsFrequency } from './frequency';
+import type { BinaryMask } from './maskWire';
 import type { MaskMorphology } from './maskMorphology';
 import { applyMaskPair, isCurrentMaskPair, previewMaskPair, type MaskPairOperation, type MaskPairPreview } from './maskPairs';
 import { applyMaskSplit, isCurrentMaskSplit, isMaskSplitSeed, splitMask, type MaskSplitError, type MaskSplitParts } from './maskSplit';
@@ -36,6 +37,7 @@ type EditContext = { hidden: ReadonlySet<number>; geometryEditing?: boolean };
 
 type Props = {
   lab?: boolean;
+  labProposal?: BinaryMask;
   id: 'A' | 'B';
   active: boolean;
   rail: HTMLDivElement | null;
@@ -113,7 +115,7 @@ export function previewErrorText(error: unknown, t: Copy) {
   return error.message ? `${label} ${error.message}` : label;
 }
 
-export function Pane({ lab, id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
+export function Pane({ lab, labProposal, id, active, rail, inspector, outlineSelectionEnabled, inspectorVisible, revealInspector, compare, duplicateName, image, view, editor, hidden, toggleVisibility, t, lang, wheelMode, heldSpace, activate, open, save, load, recovery, recoveryError, fileBusy, geometryEditing, fileFeedback: { pending, error, notice }, update, changeEditor: updateEditor, geometryActivity,
   token, suggestionScope, suggestionDisabled, currentSuggestion, display, setDisplay, maskOpacity, setMaskOpacity,
   maskScoreThreshold, setMaskScoreThreshold }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -897,6 +899,7 @@ export function Pane({ lab, id, active, rail, inspector, outlineSelectionEnabled
             {beforeAfter && divider > 0 && divider < 100 && <div className="preview-divider" aria-hidden="true" />}
             {renderedScale > 0 && imageStyle && <MaskOverlay image={image} style={imageStyle}
               scale={renderedScale} editor={editor} hidden={hidden} tools={tools} highlighted={highlighted}
+              labProposal={lab ? labProposal : undefined}
               opacity={maskOpacity} overlap={pair?.overlap} split={split} />}
             {editor.overlay && renderedScale > 0 && <svg className="polygon-overlay" style={imageStyle} data-editable={editingEnabled}
               role="group" aria-label={t.polygons} aria-hidden={!selected || !!draft}

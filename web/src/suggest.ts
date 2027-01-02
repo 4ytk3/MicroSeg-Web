@@ -36,6 +36,11 @@ export async function requestSuggestions(image: Source, token: string | null, pr
   }
   const result = await response.json();
   signal?.throwIfAborted();
+  return decodeSuggestions(result, model, requestId, width, height);
+}
+
+export function decodeSuggestions(result: { model?: unknown; requestId?: unknown; masks?: unknown; predictedIous?: unknown },
+  model: Model, requestId: string, width: number, height: number) {
   if (!result || result.model !== model || result.requestId !== requestId ||
     !Array.isArray(result.masks) || result.masks.length < 1 || result.masks.length > 3) {
     throw new TypeError('Invalid suggestion response');

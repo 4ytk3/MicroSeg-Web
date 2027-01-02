@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { downloadFile } from '../polygonDownload.ts';
-import { isPending, watchHistory, type Job, type LabApi } from './labApi.ts';
+import { isPending, LabError, watchHistory, type Job, type LabApi } from './labApi.ts';
 import type { WorkspaceProps } from './LabShell.tsx';
-import type { OpenProject } from './projects.ts';
+import { canPreview } from './proposals.ts';
+import { dirty, type OpenProject } from './projects.ts';
 import { errorMessage, workspaceMessages, type Message } from './workspaceMessages.ts';
 
 type Props = Omit<WorkspaceProps, 'onDirty'> & {
   api: LabApi;
   project?: OpenProject;
   blocked: boolean;
+  preview: (id: string) => Promise<void>;
 };
 
-export function Jobs({ api, scope, language, visible, project, blocked }: Props) {
+export function Jobs({ api, scope, language, visible, project, blocked, preview }: Props) {
   const t = workspaceMessages[language];
   const [jobs, setJobs] = useState<Job[]>();
   const [busy, setBusy] = useState<Message>();
@@ -20,6 +22,8 @@ export function Jobs({ api, scope, language, visible, project, blocked }: Props)
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
   const attempt = useRef<{ id: string; revision: number; key: string } | null>(null);
+
+  useEffect(() => { setError(undefined); }, [project?.image, project?.summary.revision]);
 
   useEffect(() => {
     if (!visible || busy) return;
@@ -48,14 +52,17 @@ export function Jobs({ api, scope, language, visible, project, blocked }: Props)
       const updated = await work();
       if (updated) setJobs(list => [updated, ...(list ?? []).filter(item => item.id !== updated.id)]);
     } catch (cause) {
-      setError(errorMessage(cause));
+      // Workspace owns revision conflicts, including replies for a previous project.
+      if (cause instanceof LabError && cause.status === 409) return;
+      if (label === 'submitting' && cause instanceof LabError && cause.status === 413) setError('inferenceLarge');
+      else setError(cause instanceof LabError && cause.status === 422 ? 'invalidProposal' : errorMessage(cause));
     } finally {
       setBusy(undefined);
     }
   }
 
   function submit() {
-    if (!project || blocked) return;
+    if (!project || blocked || dirty(project)) return;
     void action('submitting', async () => {
       const { id, revision } = project.summary;
       // Retry an unacknowledged submission with the same idempotency key.
@@ -71,7 +78,6 @@ export function Jobs({ api, scope, language, visible, project, blocked }: Props)
   function result(id: string) {
     void action('downloading', async () => {
       const data = await api.result(id);
-      // History contains no source identity. A result is only ever a download.
       if (scope.active()) downloadFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'microseg-' + id + '.json');
     });
   }
@@ -84,7 +90,8 @@ export function Jobs({ api, scope, language, visible, project, blocked }: Props)
         {historyError ? t.retry : t.refreshJobs}
       </button>
     </div>
-    {project && <button id="lab-infer" onClick={submit} disabled={blocked || !!busy}>{t.inference}</button>}
+    {project && <button id="lab-infer" onClick={submit} disabled={blocked || !!busy || dirty(project)}>{t.inference}</button>}
+    {project && dirty(project) && <p>{t.saveFirst}</p>}
     <p role="status">{busy ? t[busy] : loading ? t.loading : jobs?.length === 0 && t.noJobs}</p>
     <p role="alert">{error ? t[error] : historyError && t[historyError]}</p>
     <ul className="lab-list jobs" aria-live="polite">
@@ -96,6 +103,9 @@ export function Jobs({ api, scope, language, visible, project, blocked }: Props)
         {isPending(item) && <progress value={item.progress} max={100} aria-label={t[item.status]} />}
         {(item.status === 'queued' || item.status === 'running') &&
           <button disabled={!!busy} onClick={() => action('updating', () => api.cancel(item.id))}>{t.cancel}</button>}
+        {canPreview(item, project) &&
+          <button data-preview={item.id} disabled={blocked || !!busy}
+            onClick={() => action('loading', () => preview(item.id))}>{t.preview}</button>}
         {item.status === 'succeeded' &&
           <button disabled={!!busy} onClick={() => result(item.id)}>{t.download}</button>}
       </li>)}

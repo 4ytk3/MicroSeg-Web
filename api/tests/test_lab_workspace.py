@@ -2,6 +2,7 @@
 
 import asyncio
 from base64 import b64encode
+from contextlib import nullcontext
 from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
@@ -15,7 +16,7 @@ from uuid import UUID
 from PIL import Image
 
 from api.tests import test_lab_http as auth
-from api.lab import jobs, projects, workspace
+from api.lab import jobs, projects, sam_worker, workspace
 from api.lab.http import create_app
 
 
@@ -138,6 +139,63 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         cancelled = await self.lab("cancel", member=True, id=other["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         await self.lab("result", 403, id=other["id"], member=True)
+
+    async def test_bound_proposal_checks_owner_project_grid_and_current_revision(self):
+        pid = (await self.shared_project())["id"]
+        same = await self.lab("create", member=True, name="copy", original=b64encode(original()).decode())
+        prompt = {"model": "sam", "points": [[2, 1, 1]], "box": None}
+        fields = dict(member=True, id=pid, revision=1, key="bind", prompt=prompt)
+        job = await self.lab("submit", **fields)
+        await self.lab("submit", 403, **dict(fields, id=same["id"]))
+        query = dict(id=job["id"], project=pid, revision=1, check=False)
+        await self.lab("proposal", 403, member=True, **query)
+        worker = jobs.JobWorker(auth.DSN, namespace=self.namespace)
+        result = {"model": "sam", "requestId": job["id"],
+                  "masks": [{"width": 4, "height": 2, "data": "YA=="}]}
+
+        class Fixed:
+            def predict(self, request):
+                return (((0, 1, 1, 0), (0, 0, 0, 0)),)
+
+        self.assertTrue(sam_worker.run_one(worker, lambda: nullcontext(Fixed())))
+        history, = await self.lab("history", member=True)
+        self.assertEqual(history["source"], {"project": pid, "revision": 1})
+        response = await self.lab("proposal", member=True, **query)
+        self.assertEqual(response, dict(id=job["id"], project=pid, revision=1,
+                                        sha256=sha256(original()).hexdigest(), result=result))
+        await self.lab("proposal", 403, **query)  # shared admin
+        await self.lab("proposal", 403, member=True, **dict(query, project=same["id"]))
+        await self.lab("proposal", 400, member=True, **dict(query, check=1))
+        await self.lab("proposal", 400, member=True, **dict(query, revision=True))
+        self.assertIsNone((await self.lab("proposal", member=True, **dict(query, check=True)))["result"])
+
+        # A legacy submission with identical bytes and even a well-formed result stays download-only.
+        legacy = self.jobs.submit(self.member.split("=", 1)[1], "old", original(), prompt)
+        old_result = dict(result, requestId=str(legacy.id))
+        self.assertTrue(worker.run_one(lambda *_: old_result))
+        await self.lab("proposal", 403, member=True, **dict(query, id=str(legacy.id)))
+        self.assertEqual(await self.lab("result", member=True, id=str(legacy.id)), old_result)
+        current = await self.lab("submit", **dict(fields, key="latest"))
+        query["id"] = current["id"]
+        self.assertTrue(worker.run_one(lambda *_: dict(result, requestId=current["id"])))
+        await self.lab("save", member=True, id=pid, revision=1, edits={"version": 2}, calibration=None)
+        await self.lab("proposal", 409, member=True, **dict(query, check=True))
+        await self.lab("proposal", 403, member=True, **dict(query, revision=2))
+        await self.lab("submit", 403, **dict(fields, key="latest", revision=2))
+
+    async def test_job_input_mismatch_never_reaches_adapter(self):
+        self.cookie = await self.admin()
+        pid = (await self.lab("create", name="cells", original=b64encode(original()).decode()))["id"]
+        job = await self.lab("submit", id=pid, revision=1, key="mismatch",
+                             prompt={"model": "sam", "points": [[2, 1, 1]], "box": None})
+        with auth.psycopg.connect(auth.DSN) as db:
+            db.execute(auth.sql.SQL("UPDATE {} SET image = %s WHERE id = %s").format(self.table("jobs")),
+                       (original("JPEG"), job["id"]))
+        worker = jobs.JobWorker(auth.DSN, namespace=self.namespace)
+        called = []
+        self.assertTrue(worker.run_one(lambda *_: called.append(True) or {}))
+        self.assertEqual(called, [])
+        self.assertEqual((await self.lab("history"))[0]["status"], "failed")
 
     async def test_queue_full_replay_and_cancel(self):
         self.cookie = await self.admin()

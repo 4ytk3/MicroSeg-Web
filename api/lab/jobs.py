@@ -28,6 +28,10 @@ class JobError(Exception):
         super().__init__("Job request denied")
 
 
+class JobRevisionConflict(JobError):
+    """The authenticated owner has a newer saved revision."""
+
+
 class QueueFull(JobError):
     """No active job slot is available for a new submission."""
 
@@ -61,6 +65,7 @@ class Job:
     progress: int
     created_at: datetime
     updated_at: datetime
+    source: dict | None = None
 
 
 @contextmanager
@@ -126,13 +131,30 @@ class JobService:
         with _jobs(self._dsn, self._namespace, write=write) as (execute, table):
             yield execute, table, _principal(execute, session).user_id
 
-    def submit(self, session: str, key: str, image: bytes, prompt: dict) -> Job:
+    def submit(self, session: str, key: str, image: bytes, prompt: dict,
+               *, project: tuple[str, int] | None = None) -> Job:
         with self._owner(session, write=True) as (execute, table, owner):
             if (type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                     or type(image) is not bytes or not 1 <= len(image) <= MAX_IMAGE_BYTES):
                 raise JobError()
             prompt = _prompt(prompt)
             digest = hashlib.sha256(image).digest()
+            if project is not None:
+                project_id, revision = project
+                if (type(revision) is not int or revision < 1 or type(project_id) is not str
+                        or str(UUID(project_id)) != project_id):
+                    raise JobError()
+                row = execute(
+                    f"""SELECT revision FROM public."{self._namespace}_projects"
+                        WHERE id = %s AND owner_id = %s AND digest = %s FOR SHARE""",
+                    (project_id, owner, digest),
+                ).fetchone()
+                if not row:
+                    raise JobError()
+                if row[0] != revision:
+                    raise JobRevisionConflict()
+                # Only the server can add this binding. Include it in replay equality.
+                prompt["source"] = {"project": project_id, "revision": revision}
             # Serialize admission, including concurrent requests for the last slot.
             execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
             existing = execute(
@@ -170,6 +192,27 @@ class JobService:
                 raise JobError()
             return row[0]
 
+    def proposal(self, session: str, job_id: UUID, project_id: str, revision: int, *, check: bool) -> dict:
+        """Revalidate the immutable job against the locked current project, including on apply."""
+        with self._owner(session) as (execute, table, owner):
+            if type(revision) is not int or revision < 1 or type(check) is not bool:
+                raise JobError()
+            source = {"project": project_id, "revision": revision}
+            row = execute(
+                f"""SELECT p.revision, j.image_hash, CASE WHEN NOT %s THEN j.result END
+                    FROM {table} j JOIN public."{self._namespace}_projects" p
+                      ON p.owner_id = j.owner_id AND p.digest = j.image_hash
+                    WHERE j.id = %s AND j.owner_id = %s AND j.status = 'succeeded'
+                      AND p.id = %s AND j.prompt->'source' = %s AND j.prompt->>'model' = 'sam'
+                    FOR SHARE OF p""",
+                (check, job_id, owner, project_id, Jsonb(source)),
+            ).fetchone()
+            if not row:
+                raise JobError()
+            if row[0] != revision:
+                raise JobRevisionConflict()
+            return {**source, "id": str(job_id), "sha256": row[1].hex(), "result": row[2]}
+
     def cancel(self, session: str, job_id: UUID) -> Job:
         with self._owner(session, write=True) as (execute, table, owner):
             row = execute(
@@ -186,7 +229,7 @@ class JobService:
     def history(self, session: str) -> list[Job]:
         with self._owner(session) as (execute, table, owner):
             rows = execute(
-                f"""SELECT {_SUMMARY} FROM {table} WHERE owner_id = %s
+                f"""SELECT {_SUMMARY}, prompt->'source' FROM {table} WHERE owner_id = %s
                     ORDER BY created_at DESC, id DESC LIMIT 100""",
                 (owner,),
             )
@@ -212,6 +255,9 @@ class JobWorker:
             """).rowcount
 
     def run_one(self, infer: Callable[[bytes, dict, Callable[[int], bool]], dict]) -> bool:
+        return self.run_one_identified(lambda _, image, prompt, progress: infer(image, prompt, progress))
+
+    def run_one_identified(self, infer: Callable[[UUID, bytes, dict, Callable[[int], bool]], dict]) -> bool:
         """Run at most one synchronous inference. Never reconnect within a claim."""
         with _jobs(self._dsn, self._namespace, write=True) as (execute, table):
             # Keep READ COMMITTED on this worker connection after each explicit commit.
@@ -230,11 +276,11 @@ class JobWorker:
                   AND id = (SELECT id FROM {table} WHERE status = 'queued'
                             ORDER BY created_at, id LIMIT 1 FOR UPDATE)
                   AND status = 'queued'
-                RETURNING id, image, prompt
+                RETURNING id, image, prompt, image_hash
             """, (claim,)).fetchone()
             if not row:
                 return False
-            job_id, image, prompt = row
+            job_id, image, prompt, digest = row
             db.commit()
 
             def progress(percent: int) -> bool:
@@ -252,7 +298,10 @@ class JobWorker:
             encoded = None
             if progress(0):
                 try:
-                    result = infer(image, prompt, progress)
+                    if hashlib.sha256(image).digest() != digest:
+                        raise JobError()
+                    prompt.pop("source", None)
+                    result = infer(job_id, image, _prompt(prompt), progress)
                     if type(result) is dict:
                         data = json.dumps(result, allow_nan=False, separators=(",", ":"))
                         if len(data) <= MAX_RESULT_BYTES:  # ASCII JSON

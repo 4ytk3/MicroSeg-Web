@@ -15,6 +15,7 @@ type Props = {
   tools: ReturnType<typeof useMaskTools>;
   highlighted: ReadonlySet<number> | null;
   opacity: number;
+  labProposal?: EditableMask;
   overlap?: EditableMask | null;
   split?: { cursor: Point; first?: Point; preview?: { second: Point; parts: MaskSplitParts } } | null;
 };
@@ -32,12 +33,12 @@ const colors = {
   splitSecond: [255, 180, 92, 220],
 } as const;
 
-export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity, overlap, split }: Props) {
+export function MaskOverlay({ image: { width, height }, style, scale, editor, hidden, tools, highlighted, opacity, labProposal, overlap, split }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const raster = useRef<{ canvas: HTMLCanvasElement; renderer: MaskRaster } | null>(null);
   const { polygons, overlay, selected } = editor;
   const { points, box, cursor, tool, candidates, candidate, show, stroke } = tools;
-  const proposal = show ? candidates[candidate] : undefined;
+  const proposal = labProposal ?? (show ? candidates[candidate] : undefined);
   const parts = split?.preview?.parts;
   const brushing = tool === 'addPixel' || tool === 'removePixel';
   const hasMasks = Boolean(proposal || (overlay && polygons.some(item => 'mask' in item && !hidden.has(item.id))) || (brushing && tools.selected));

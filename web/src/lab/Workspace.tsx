@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { parseCalibration } from '../polygon.ts';
 import { Editor } from './Editor.tsx';
 import { Jobs } from './Jobs.tsx';
@@ -6,11 +6,20 @@ import type { WorkspaceProps } from './LabShell.tsx';
 import { labApi, LabError, type Summary } from './labApi.ts';
 import { messages } from './messages.ts';
 import { dirty, openProject, originalBytes, projectAvailable, projectEdits, type OpenProject } from './projects.ts';
+import { acceptProposal, loadProposal, type Proposal } from './proposals.ts';
 import { errorMessage, workspaceMessages, type Message } from './workspaceMessages.ts';
 
 export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps) {
   const t = workspaceMessages[language];
-  const [api] = useState(() => labApi(scope));
+  const [conflicts, setConflicts] = useState(new Map<string, number>());
+  const observed = useRef(conflicts);
+  function conflict({ id, revision }: Summary) {
+    if ((observed.current.get(id) ?? 0) >= revision) return;
+    // The ref guards pending callbacks immediately, before React renders the warning.
+    observed.current = new Map(observed.current).set(id, revision);
+    setConflicts(observed.current);
+  }
+  const [api] = useState(() => labApi(scope, fetch, conflict));
   const [projects, setProjects] = useState<Summary[]>();
   const [open, setOpen] = useState<OpenProject>();
   const [listing, setListing] = useState(true);
@@ -24,6 +33,54 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
   const title = useRef<HTMLHeadingElement>(null);
   const unsaved = !!open && dirty(open);
   const blocked = !!busy || geometry;
+  const [review, setReview] = useState<Proposal & { index: number }>();
+  const generation = useRef(0);
+  const stale = !!open && (conflicts.get(open.summary.id) ?? 0) >= open.summary.revision;
+  const unavailable = stale || geometry || (!!busy && busy !== 'applying');
+
+  // Even reopening the same revision or cancelling a drag ends outstanding reads.
+  useLayoutEffect(() => {
+    setReview(undefined);
+    return () => { generation.current++; };
+  }, [open, unavailable, scope]);
+
+  // Keep displayed controls mounted for LabShell's focus restoration. Pending
+  // requests cannot cross verification, even if the same account returns.
+  useLayoutEffect(() => () => { generation.current++; }, [visible]);
+
+  function currentEditor() {
+    const ticket = ++generation.current;
+    return () => ticket === generation.current && visible && scope.active() && !unavailable && open
+      && (observed.current.get(open.summary.id) ?? 0) < open.summary.revision ? open : undefined;
+  }
+
+  async function preview(id: string) {
+    if (!open || blocked || unavailable || !visible || !scope.active()) return;
+    const current = currentEditor();
+    setReview(undefined);
+    const proposal = await loadProposal(api, id, open, current);
+    if (proposal && current() === open) {
+      setError(undefined);
+      setNotice(undefined);
+      setReview({ ...proposal, index: 0 });
+    }
+  }
+
+  function apply() {
+    if (!review || review.project !== open || unavailable || !visible) return;
+    void run('applying', async () => {
+      const current = currentEditor();
+      try {
+        const editor = await acceptProposal(api, review, review.index, current);
+        if (!editor || current() !== open) return;
+        setOpen(previous => previous === open ? { ...open, editor } : previous);
+        title.current?.focus({ preventScroll: true });
+      } catch (cause) {
+        if (cause instanceof LabError && [403, 409, 422].includes(cause.status)) setReview(undefined);
+        throw cause;
+      }
+    });
+  }
 
   useEffect(() => {
     onDirty(unsaved);
@@ -78,7 +135,11 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
     return run('refreshing', async () => {
       const list = await api.projects();
       setProjects(list);
-      if (!open || open.summary.is_owner) return;
+      if (!open) return;
+      if (open.summary.is_owner) {
+        if (list.some(item => item.id === open.summary.id && item.revision > open.summary.revision)) conflict(open.summary);
+        return;
+      }
       if (!projectAvailable(open.summary, list)) {
         forgetShared(open.summary.id);
         setNotice('revoked');
@@ -168,7 +229,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
         </ul>
       </div>
       <p role="status">{!sharing && status}</p>
-      <p role="alert">{error && t[error]}</p>
+      <p role="alert">{error ? t[error] : stale && t.conflict}</p>
       {open && <>
         <div className="lab-row project-heading">
           <div>
@@ -183,7 +244,10 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
             {t.save}
           </button>}
         </div>
-        <Editor key={open.summary.id} project={open} language={language} busy={!!busy} active={scope.active}
+        <Editor key={open.summary.id} project={open} language={language} busy={!!busy || !visible} active={scope.active}
+          review={review?.project === open && !unavailable ? review : undefined}
+          choose={index => setReview(previous => previous && { ...previous, index })}
+          apply={apply} dismiss={() => { setReview(undefined); title.current?.focus({ preventScroll: true }); }}
           geometry={geometry} setGeometry={setGeometry} change={editor => {
             setOpen({ ...open, editor });
             setNotice(undefined);
@@ -200,7 +264,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
         </details>}
       </>}
     </section>
-    <Jobs api={api} scope={scope} language={language} visible={visible}
-      project={open?.summary.is_owner ? open : undefined} blocked={blocked} />
+    <Jobs preview={preview} api={api} scope={scope} language={language} visible={visible}
+      project={open?.summary.is_owner ? open : undefined} blocked={blocked || stale || !visible} />
   </div>;
 }
