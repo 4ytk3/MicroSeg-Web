@@ -52,7 +52,10 @@ export function Jobs({ api, scope, language, visible, project, blocked, preview 
       const updated = await work();
       if (updated) setJobs(list => [updated, ...(list ?? []).filter(item => item.id !== updated.id)]);
     } catch (cause) {
-      setError(cause instanceof LabError && cause.status === 422 ? 'invalidProposal' : errorMessage(cause));
+      // Workspace owns revision conflicts, including replies for a previous project.
+      if (cause instanceof LabError && cause.status === 409) return;
+      if (label === 'submitting' && cause instanceof LabError && cause.status === 413) setError('inferenceLarge');
+      else setError(cause instanceof LabError && cause.status === 422 ? 'invalidProposal' : errorMessage(cause));
     } finally {
       setBusy(undefined);
     }

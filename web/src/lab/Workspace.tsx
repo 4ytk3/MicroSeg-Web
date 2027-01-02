@@ -11,7 +11,15 @@ import { errorMessage, workspaceMessages, type Message } from './workspaceMessag
 
 export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps) {
   const t = workspaceMessages[language];
-  const [api] = useState(() => labApi(scope));
+  const [conflicts, setConflicts] = useState(new Map<string, number>());
+  const observed = useRef(conflicts);
+  function conflict({ id, revision }: Summary) {
+    if ((observed.current.get(id) ?? 0) >= revision) return;
+    // The ref guards pending callbacks immediately, before React renders the warning.
+    observed.current = new Map(observed.current).set(id, revision);
+    setConflicts(observed.current);
+  }
+  const [api] = useState(() => labApi(scope, fetch, conflict));
   const [projects, setProjects] = useState<Summary[]>();
   const [open, setOpen] = useState<OpenProject>();
   const [listing, setListing] = useState(true);
@@ -27,21 +35,27 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
   const blocked = !!busy || geometry;
   const [review, setReview] = useState<Proposal & { index: number }>();
   const generation = useRef(0);
-  const unavailable = !visible || geometry || (!!busy && busy !== 'applying');
+  const stale = !!open && (conflicts.get(open.summary.id) ?? 0) >= open.summary.revision;
+  const unavailable = stale || geometry || (!!busy && busy !== 'applying');
 
   // Even reopening the same revision or cancelling a drag ends outstanding reads.
   useLayoutEffect(() => {
     setReview(undefined);
     return () => { generation.current++; };
-  }, [open, unavailable]);
+  }, [open, unavailable, scope]);
+
+  // Keep displayed controls mounted for LabShell's focus restoration. Pending
+  // requests cannot cross verification, even if the same account returns.
+  useLayoutEffect(() => () => { generation.current++; }, [visible]);
 
   function currentEditor() {
     const ticket = ++generation.current;
-    return () => ticket === generation.current && scope.active() && !unavailable ? open : undefined;
+    return () => ticket === generation.current && visible && scope.active() && !unavailable && open
+      && (observed.current.get(open.summary.id) ?? 0) < open.summary.revision ? open : undefined;
   }
 
   async function preview(id: string) {
-    if (!open || blocked) return;
+    if (!open || blocked || unavailable || !visible || !scope.active()) return;
     const current = currentEditor();
     setReview(undefined);
     const proposal = await loadProposal(api, id, open, current);
@@ -53,7 +67,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
   }
 
   function apply() {
-    if (!review || review.project !== open) return;
+    if (!review || review.project !== open || unavailable || !visible) return;
     void run('applying', async () => {
       const current = currentEditor();
       try {
@@ -121,7 +135,11 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
     return run('refreshing', async () => {
       const list = await api.projects();
       setProjects(list);
-      if (!open || open.summary.is_owner) return;
+      if (!open) return;
+      if (open.summary.is_owner) {
+        if (list.some(item => item.id === open.summary.id && item.revision > open.summary.revision)) conflict(open.summary);
+        return;
+      }
       if (!projectAvailable(open.summary, list)) {
         forgetShared(open.summary.id);
         setNotice('revoked');
@@ -211,7 +229,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
         </ul>
       </div>
       <p role="status">{!sharing && status}</p>
-      <p role="alert">{error && t[error]}</p>
+      <p role="alert">{error ? t[error] : stale && t.conflict}</p>
       {open && <>
         <div className="lab-row project-heading">
           <div>
@@ -226,7 +244,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
             {t.save}
           </button>}
         </div>
-        <Editor key={open.summary.id} project={open} language={language} busy={!!busy} active={scope.active}
+        <Editor key={open.summary.id} project={open} language={language} busy={!!busy || !visible} active={scope.active}
           review={review?.project === open && !unavailable ? review : undefined}
           choose={index => setReview(previous => previous && { ...previous, index })}
           apply={apply} dismiss={() => { setReview(undefined); title.current?.focus({ preventScroll: true }); }}
@@ -247,6 +265,6 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
       </>}
     </section>
     <Jobs preview={preview} api={api} scope={scope} language={language} visible={visible}
-      project={open?.summary.is_owner ? open : undefined} blocked={blocked} />
+      project={open?.summary.is_owner ? open : undefined} blocked={blocked || stale || !visible} />
   </div>;
 }
