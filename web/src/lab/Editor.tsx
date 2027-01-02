@@ -5,9 +5,11 @@ import { ORIGINAL_DISPLAY } from '../displayAdjustments.ts';
 import { parseCalibration, removeAnnotation, type EditorState } from '../polygon.ts';
 import { downloadPolygonFile, polygonMask } from '../polygonDownload.ts';
 import { calibratedArea, maskSizeSupported, polygonCsv } from '../polygonExport.ts';
+import { canAcceptMask } from '../session.ts';
 import { FIT } from '../transform.ts';
 import type { Language } from './messages.ts';
 import type { OpenProject } from './projects.ts';
+import type { Proposal } from './proposals.ts';
 import { workspaceMessages } from './workspaceMessages.ts';
 
 const hidden = new Set<number>();
@@ -20,11 +22,15 @@ type Props = {
   busy: boolean;
   active: () => boolean;
   change: (editor: EditorState) => void;
+  review?: Proposal & { index: number };
+  choose: (index: number) => void;
+  apply: () => void;
+  dismiss: () => void;
   geometry: boolean;
   setGeometry: (editing: boolean) => void;
 };
 
-export function Editor({ project, language, busy, active, change, geometry, setGeometry }: Props) {
+export function Editor({ project, language, busy, active, change, geometry, setGeometry, review, choose, apply, dismiss }: Props) {
   const { image, editor, summary } = project;
   const labels = copy[language];
   const t = workspaceMessages[language];
@@ -32,6 +38,11 @@ export function Editor({ project, language, busy, active, change, geometry, setG
   const [view, setView] = useState(FIT);
   const space = useRef(null);
   const editable = summary.is_owner && !busy;
+  const first = useRef<HTMLButtonElement>(null);
+  const candidate = summary.is_owner && !geometry && !editor.draft && review?.project === project
+    ? review.masks[review.index] : undefined;
+  const fits = !!candidate && canAcceptMask(image, editor);
+  useLayoutEffect(() => { first.current?.focus(); }, [review?.id]);
   const scale = parseCalibration(editor.calibration);
   const invalid = Number.isNaN(scale);
   const [exportState, setExportState] = useState<'failed' | 'downloading'>();
@@ -65,7 +76,7 @@ export function Editor({ project, language, busy, active, change, geometry, setG
 
   return <div className="lab-editor">
     {summary.is_owner && <div ref={setRail} inert={busy} />}
-    <Pane lab id="A" active rail={rail} inspector={null} inspectorVisible={false} revealInspector={noop}
+    <Pane lab labProposal={candidate} id="A" active rail={rail} inspector={null} inspectorVisible={false} revealInspector={noop}
       outlineSelectionEnabled={editable} compare={false} duplicateName={false} image={image}
       token={null} suggestionScope={summary.id} suggestionDisabled currentSuggestion={noSuggestion}
       view={view} update={setView} display={ORIGINAL_DISPLAY} setDisplay={noop}
@@ -74,6 +85,16 @@ export function Editor({ project, language, busy, active, change, geometry, setG
       activate={noop} open={noop} save={noop} load={noop} fileBusy={busy} fileFeedback={{}}
       geometryEditing={geometry} geometryActivity={setGeometry}
       changeEditor={update => { if (editable && active()) change(update(editor, { hidden, geometryEditing: geometry })); }} />
+    {candidate && review && <div id="lab-proposal" className="lab-row" role="group" aria-label={labels.candidates}>
+      <span>{labels.candidate} · {review.id.slice(0, 8)}</span>
+      {review.masks.map((_, index) => <button key={index} data-candidate={index} ref={index === 0 ? first : undefined}
+        aria-pressed={index === review.index} aria-label={labels.candidate + ' ' + (index + 1)}
+        disabled={busy} onClick={() => choose(index)}>{index + 1}</button>)}
+      <button id="lab-apply" className="primary" disabled={busy || !fits || !candidate.pixelCount}
+        onClick={apply}>{labels.acceptMask}</button>
+      <button id="lab-dismiss" disabled={busy} onClick={dismiss}>{labels.closeHelp}</button>
+      {(!fits || !candidate.pixelCount) && <p role="status">{!fits ? labels.maskSessionLimit : t.emptyMask}</p>}
+    </div>}
     {editor.draft && <p role="status">{labels.drawing}</p>}
     {image.bitDepth === 16 && <p>{labels.preview16}</p>}
     <div className="lab-row measurements">

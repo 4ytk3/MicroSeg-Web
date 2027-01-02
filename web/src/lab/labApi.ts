@@ -5,6 +5,7 @@ type Edits = { calibration: number | null; edits: { version: number } };
 export type Project = Summary & Edits & { original: string; sha256: string };
 const statuses = ['queued', 'running', 'cancelling', 'cancelled', 'succeeded', 'failed', 'unknown'] as const;
 export type Job = {
+  source?: { project: string; revision: number };
   id: string; status: typeof statuses[number]; progress: number; created_at: string; updated_at: string;
 };
 export function isPending(job: Job) {
@@ -32,6 +33,33 @@ function job(value: Job) {
   return value;
 }
 
+// Leave room for the fixed job/project envelope around an 8 MiB queue result.
+// Enforce the bound on decoded bytes even with compression or no Content-Length.
+async function proposalBody(response: Response) {
+  const limit = 8 * 1024 * 1024 + 512;
+  const reader = response.body?.getReader();
+  if (!reader) throw new LabError(422);
+  try {
+    if (Number(response.headers.get('content-length')) > limit
+      || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      throw new LabError(422);
+    }
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let bytes = 0;
+    let text = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > limit) throw new LabError(422);
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch (cause) {
+    void reader.cancel().catch(() => {});
+    throw cause instanceof SyntaxError ? new LabError(422) : cause;
+  }
+}
+
 export function labApi(session: WorkspaceSession, send = fetch) {
   async function post(action: string, fields: object = {}) {
     const { signal, account } = session;
@@ -47,7 +75,7 @@ export function labApi(session: WorkspaceSession, send = fetch) {
       if (!response.ok) throw new LabError(response.status);
       const empty = action === 'share' || action === 'revoke';
       if (empty !== (response.status === 204)) throw new LabError();
-      const data = empty ? undefined : await response.json();
+      const data = empty ? undefined : action === 'proposal' ? await proposalBody(response) : await response.json();
       signal.throwIfAborted();
       return data;
     } catch (error) {
@@ -93,6 +121,8 @@ export function labApi(session: WorkspaceSession, send = fetch) {
       if (updated.id !== id) throw new LabError();
       return updated;
     },
+    proposal: (id: string, project: Summary, check: boolean) =>
+      post('proposal', { id, project: project.id, revision: project.revision, check }),
     result: (id: string) => post('result', { id }),
   };
 }

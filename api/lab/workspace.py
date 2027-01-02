@@ -10,7 +10,7 @@ from PIL import Image
 from starlette.exceptions import HTTPException
 
 from api.preview import MAX_BYTES
-from .jobs import MAX_IMAGE_BYTES, JobError, JobService, QueueFull
+from .jobs import MAX_IMAGE_BYTES, JobError, JobRevisionConflict, JobService, QueueFull
 from .projects import MAX_EDIT_BYTES, ProjectError, ProjectService, RevisionConflict
 
 
@@ -27,6 +27,7 @@ ACTIONS = {
     "history": ((), _SMALL),
     "cancel": (("id",), _SMALL),
     "result": (("id",), _SMALL),
+    "proposal": (("id", "project", "revision", "check"), _SMALL),
 }
 
 
@@ -63,7 +64,8 @@ def _uuid(value):
 
 
 def _job(job):
-    return {"id": str(job.id), "status": job.status, "progress": job.progress,
+    return {**({"source": job.source} if job.source else {}),
+            "id": str(job.id), "status": job.status, "progress": job.progress,
             "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat()}
 
 
@@ -124,6 +126,13 @@ def execute(action: str, session: str, data: dict, projects: ProjectService, job
         if action == "result":
             return jobs.result(session, _uuid(data["id"]))
 
+        if action == "proposal":
+            _uuid(data["project"])
+            if type(data["check"]) is not bool or type(data["revision"]) is not int or data["revision"] < 1:
+                raise HTTPException(400)
+            return jobs.proposal(session, _uuid(data["id"]), data["project"], data["revision"],
+                                 check=data["check"])
+
         project_id = data["id"]
         _uuid(project_id)
         if action in ("share", "revoke"):
@@ -153,8 +162,9 @@ def execute(action: str, session: str, data: dict, projects: ProjectService, job
             if len(project.original) > MAX_IMAGE_BYTES:
                 raise HTTPException(413)
             _check_prompt(data["prompt"], project.original)
-            return _job(jobs.submit(session, data["key"], project.original, data["prompt"]))
-    except RevisionConflict:
+            return _job(jobs.submit(session, data["key"], project.original, data["prompt"],
+                                    project=(project.id, revision)))
+    except (RevisionConflict, JobRevisionConflict):
         raise HTTPException(409) from None
     except QueueFull:
         raise HTTPException(429) from None

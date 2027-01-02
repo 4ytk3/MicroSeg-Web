@@ -67,3 +67,24 @@ test('signed-in library exposes PNG/JPEG input and localized history, inference 
   assert.match(history, /Run inference at image center/);
   assert.match(history, /Refresh history/);
 });
+
+test('Lab review is a single keyboard-operable group separate from measurement and hidden for stale or shared editors', () => {
+  const blank = newEditor();
+  const open = { ...project, editor: blank, saved: blank };
+  const mask = { width: 32, height: 32, pixels: new Uint8Array(1024).fill(1), pixelCount: 1024 };
+  const review = { id: 'synthetic', project: open, masks: [mask, mask], index: 1 };
+  const render = changes => renderToStaticMarkup(createElement(Editor, { language: 'en', project: open, review, ...changes }));
+  const html = render({});
+  assert.equal(html.match(/id="lab-proposal"/g).length, 1);
+  assert.match(html, /data-candidate="1" aria-pressed="true"/);
+  assert.match(html, /id="lab-apply"[^>]*>Accept candidate/);
+  assert.match(html, /id="lab-csv" disabled/);
+  assert.doesNotMatch(html, /lab-png|1024 px²|object-select/);
+  assert.match(render({ language: 'ja' }), /候補を採用/);
+  assert.match(render({ busy: true }), /id="lab-apply"[^>]*disabled/);
+  assert.match(render({ review: { ...review, index: 0, masks: [{ ...mask, pixelCount: 0 }] } }), /This mask is empty/);
+  assert.doesNotMatch(render({ geometry: true }), /lab-apply/);
+  assert.doesNotMatch(render({ project: { ...open } }), /lab-apply/);
+  const shared = { ...open, summary: { ...open.summary, is_owner: false } };
+  assert.doesNotMatch(render({ project: shared, review: { ...review, project: shared } }), /lab-apply/);
+});

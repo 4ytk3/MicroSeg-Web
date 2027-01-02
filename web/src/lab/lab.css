@@ -196,6 +196,8 @@ html:lang(ja) body {
 }
 .lab-editor .preview-adjusted { position: absolute; inset: 0; pointer-events: none; }
 .lab-editor .preview-tiles { display: block; width: 100%; height: 100%; }
+#lab-proposal { margin-bottom: 12px; }
+#lab-proposal [aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .lab-editor .mask-overlay { image-rendering: pixelated; }
 .lab-editor .polygon-overlay { overflow: visible; }
 .lab-editor .polygon-overlay :is(polygon, circle, polyline) { vector-effect: non-scaling-stroke; }

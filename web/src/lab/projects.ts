@@ -107,7 +107,7 @@ export async function openProject(project: Project) {
   const file = new File([bytes], name, { type });
   const image = await displayPreview(file, bytes);
   const editor = await restoreEdits(project, image);
-  return { summary: { id, name, revision, is_owner }, image, editor, saved: editor };
+  return { summary: { id, name, revision, is_owner }, sha256: project.sha256, image, editor, saved: editor };
 }
 
 export type OpenProject = Awaited<ReturnType<typeof openProject>>;

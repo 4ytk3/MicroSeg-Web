@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { parseCalibration } from '../polygon.ts';
 import { Editor } from './Editor.tsx';
 import { Jobs } from './Jobs.tsx';
@@ -6,6 +6,7 @@ import type { WorkspaceProps } from './LabShell.tsx';
 import { labApi, LabError, type Summary } from './labApi.ts';
 import { messages } from './messages.ts';
 import { dirty, openProject, originalBytes, projectAvailable, projectEdits, type OpenProject } from './projects.ts';
+import { acceptProposal, loadProposal, type Proposal } from './proposals.ts';
 import { errorMessage, workspaceMessages, type Message } from './workspaceMessages.ts';
 
 export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps) {
@@ -24,6 +25,48 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
   const title = useRef<HTMLHeadingElement>(null);
   const unsaved = !!open && dirty(open);
   const blocked = !!busy || geometry;
+  const [review, setReview] = useState<Proposal & { index: number }>();
+  const generation = useRef(0);
+  const unavailable = !visible || geometry || (!!busy && busy !== 'applying');
+
+  // Even reopening the same revision or cancelling a drag ends outstanding reads.
+  useLayoutEffect(() => {
+    setReview(undefined);
+    return () => { generation.current++; };
+  }, [open, unavailable]);
+
+  function currentEditor() {
+    const ticket = ++generation.current;
+    return () => ticket === generation.current && scope.active() && !unavailable ? open : undefined;
+  }
+
+  async function preview(id: string) {
+    if (!open || blocked) return;
+    const current = currentEditor();
+    setReview(undefined);
+    const proposal = await loadProposal(api, id, open, current);
+    if (proposal && current() === open) {
+      setError(undefined);
+      setNotice(undefined);
+      setReview({ ...proposal, index: 0 });
+    }
+  }
+
+  function apply() {
+    if (!review || review.project !== open) return;
+    void run('applying', async () => {
+      const current = currentEditor();
+      try {
+        const editor = await acceptProposal(api, review, review.index, current);
+        if (!editor || current() !== open) return;
+        setOpen(previous => previous === open ? { ...open, editor } : previous);
+        title.current?.focus({ preventScroll: true });
+      } catch (cause) {
+        if (cause instanceof LabError && [403, 409, 422].includes(cause.status)) setReview(undefined);
+        throw cause;
+      }
+    });
+  }
 
   useEffect(() => {
     onDirty(unsaved);
@@ -184,6 +227,9 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
           </button>}
         </div>
         <Editor key={open.summary.id} project={open} language={language} busy={!!busy} active={scope.active}
+          review={review?.project === open && !unavailable ? review : undefined}
+          choose={index => setReview(previous => previous && { ...previous, index })}
+          apply={apply} dismiss={() => { setReview(undefined); title.current?.focus({ preventScroll: true }); }}
           geometry={geometry} setGeometry={setGeometry} change={editor => {
             setOpen({ ...open, editor });
             setNotice(undefined);
@@ -200,7 +246,7 @@ export function Workspace({ scope, language, visible, onDirty }: WorkspaceProps)
         </details>}
       </>}
     </section>
-    <Jobs api={api} scope={scope} language={language} visible={visible}
+    <Jobs preview={preview} api={api} scope={scope} language={language} visible={visible}
       project={open?.summary.is_owner ? open : undefined} blocked={blocked} />
   </div>;
 }
